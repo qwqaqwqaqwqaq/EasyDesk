@@ -77,6 +77,7 @@ Section "安装本机被控端服务 (Apollo + 虚拟显示器，开机随时可
   !else
     DetailPrint "未内置 Apollo 安装包，将跳过自动安装（可随时在系统安装 Apollo/Sunshine）。"
   !endif
+  SetOutPath "$INSTDIR"
   RMDir "$TEMP\EasyDeskInstall"
 SectionEnd
 

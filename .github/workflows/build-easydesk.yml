@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout EasyDesk
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Qt6 & Moonlight-Qt Build Dependencies
         run: |
@@ -52,7 +52,7 @@ jobs:
           VERSION="${CLEAN_VER//\//-}" bash scripts/build-linux-appimage.sh
 
       - name: Upload Linux AppImage Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: EasyDesk-Linux-AppImage
           path: dist/EasyDesk-*.AppImage
@@ -63,7 +63,7 @@ jobs:
     runs-on: windows-2025
     steps:
       - name: Checkout EasyDesk
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Clone Upstream Moonlight-Qt
         shell: pwsh
@@ -93,7 +93,14 @@ jobs:
       - name: Resolve Sanitized Version
         shell: pwsh
         run: |
-          $raw = "${{ inputs.version || github.ref_name }}"
+          $raw = "${{ inputs.version }}"
+          if (-not $raw) {
+            if ("${{ github.ref }}" -like "refs/tags/v*") {
+              $raw = "${{ github.ref_name }}".TrimStart("v")
+            } else {
+              $raw = "1.0.0"
+            }
+          }
           $clean = $raw.TrimStart("v") -replace "[^0-9A-Za-z._-]", "-"
           if (-not $clean) { $clean = "1.0.0" }
           echo "CLEAN_VERSION=$clean" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -147,6 +154,13 @@ jobs:
             Write-Warning "Could not fetch Apollo installer automatically: $_"
           }
 
+      - name: Install NSIS (Windows Installer Builder)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") -and -not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+
       - name: Build NSIS One-Click Installer (EasyDesk-Setup-x64.exe)
         shell: pwsh
         run: |
@@ -154,6 +168,7 @@ jobs:
           $ver = $env:CLEAN_VERSION
           $outExe = Join-Path $PWD "dist\EasyDesk-Setup-$ver-x64.exe"
           $nsiArgs = @(
+            "/INPUTCHARSET", "UTF8",
             "/DAPP_VERSION=$ver",
             "/DSTAGE_DIR=staging",
             "/DOUTPUT_FILE=$outExe"
@@ -162,14 +177,26 @@ jobs:
             $nsiArgs += $env:APOLLO_ARGS
           }
           $nsiArgs += "packaging\windows\easydesk.nsi"
-          & "C:\Program Files (x86)\NSIS\makensis.exe" @nsiArgs
+
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+          if (-not (Test-Path $makensis)) { $makensis = "C:\Program Files\NSIS\makensis.exe" }
+          & $makensis @nsiArgs
+          if ($LASTEXITCODE -ne 0) { throw "makensis exited with code $LASTEXITCODE" }
           Get-Item $outExe
 
+          # Also create a portable zip of the app folder for quick zero-install testing
+          $outZip = Join-Path $PWD "dist\EasyDesk-Portable-$ver-x64.zip"
+          Compress-Archive -Path "packaging\windows\staging\app\*" -DestinationPath $outZip -Force
+          Get-Item $outZip
+
       - name: Upload Windows Installer Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: EasyDesk-Windows-Setup-x64
-          path: dist/EasyDesk-Setup-*-x64.exe
+          path: |
+            dist/EasyDesk-Setup-*-x64.exe
+            dist/EasyDesk-Portable-*-x64.zip
           if-no-files-found: error
 
   release:
