@@ -1,0 +1,36 @@
+# Build artifacts & outputs
+build/
+dist/
+*.AppImage
+*.exe
+*.msi
+*.zip
+*.tar.gz
+*.o
+*.obj
+*.pdb
+Makefile*
+.qmake.stash
+moc_*
+qrc_*
+ui_*
+
+# Downloaded third-party binaries
+vendor/
+third_party/bin/
+packaging/staging/
+
+# Upstream submodule/checkout if unpacked locally
+moonlight-qt/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.user
+.vscode/
+.idea/
+
+# Local secrets / test configs (never commit!)
+*.env
+*.local.json
+askpass*.cmd
