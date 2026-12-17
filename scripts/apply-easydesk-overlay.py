@@ -102,14 +102,16 @@ def patch_main_cpp(moonlight_dir: Path) -> None:
             raise RuntimeError(f"Initial view line not found in app/main.cpp: {old_view}")
         text = text.replace(old_view, new_view, 1)
 
-    # 3. Expose EasyDeskController to QML root context
+    # 3. Expose EasyDeskController and helper QObject types to QML
     ctx_marker = 'engine.rootContext()->setContextProperty("EasyDesk"'
     if ctx_marker not in text:
         anchor = 'engine.rootContext()->setContextProperty("initialView", initialView);'
         if anchor not in text:
             raise RuntimeError(f"Context property anchor not found in app/main.cpp: {anchor}")
         inject = (
-            'auto* easyDeskController = new EasyDesk::EasyDeskController(&app);\n'
+            'qmlRegisterUncreatableType<EasyDesk::EasyTierDeviceModel>("EasyDesk", 1, 0, "EasyTierDeviceModel", "Managed by EasyDesk");\n'
+            '        qmlRegisterUncreatableType<EasyDesk::HostConfigManager>("EasyDesk", 1, 0, "HostConfigManager", "Managed by EasyDesk");\n'
+            '        auto* easyDeskController = new EasyDesk::EasyDeskController(&app);\n'
             '        engine.rootContext()->setContextProperty("EasyDesk", easyDeskController);\n'
             '        ' + anchor
         )

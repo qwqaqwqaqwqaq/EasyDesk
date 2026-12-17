@@ -39,16 +39,16 @@ jobs:
             libavcodec-dev libavformat-dev libswscale-dev libavutil-dev libva-dev libvdpau-dev \
             libxkbcommon-dev wayland-protocols libwayland-dev libdrm-dev libgbm-dev libplacebo-dev
 
-      - name: Verify Python Credential Derivation Parity
+      - name: Run Python Credential Derivation Unit Tests
         run: |
-          python3 scripts/derive_credentials.py --user alice --password secret123
+          python3 -m unittest discover -s tests -v
 
       - name: Build Unit Tests & Linux AppImage
         env:
-          VERSION: ${{ inputs.version || github.ref_name }}
+          RAW_VERSION: ${{ inputs.version || github.ref_name }}
           ET_VERSION: ${{ env.EASYTIER_VERSION }}
         run: |
-          CLEAN_VER="${VERSION#v}"
+          CLEAN_VER="${RAW_VERSION#v}"
           VERSION="${CLEAN_VER//\//-}" bash scripts/build-linux-appimage.sh
 
       - name: Upload Linux AppImage Artifact
@@ -90,12 +90,20 @@ jobs:
           set-env: false
           add-tools-to-path: false
 
+      - name: Resolve Sanitized Version
+        shell: pwsh
+        run: |
+          $raw = "${{ inputs.version || github.ref_name }}"
+          $clean = $raw.TrimStart("v") -replace "[^0-9A-Za-z._-]", "-"
+          if (-not $clean) { $clean = "1.0.0" }
+          echo "CLEAN_VERSION=$clean" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build EasyDesk (Moonlight-Qt Fork) x64
         working-directory: moonlight-qt
         shell: cmd
         env:
           QT_PATH: ${{ runner.workspace }}\Qt\${{ env.QT_WIN_VERSION }}\msvc2022_64\bin
-          CI_VERSION: ${{ inputs.version || github.ref_name }}
+          CI_VERSION: ${{ env.CLEAN_VERSION }}
         run: |
           set "PATH=%QT_PATH%;%PATH%"
           call scripts\build-arch.bat Release x64
@@ -109,19 +117,19 @@ jobs:
           # Copy built Moonlight-Qt deployment directory (Qt6, FFmpeg, SDL2, OpenSSL DLLs)
           Copy-Item -Path "moonlight-qt\build\deploy-x64-release\*" -Destination $stageApp -Recurse -Force
           if (Test-Path (Join-Path $stageApp "Moonlight.exe")) {
-            Copy-Item (Join-Path $stageApp "Moonlight.exe") (Join-Path $stageApp "EasyDesk.exe") -Force
+            Move-Item (Join-Path $stageApp "Moonlight.exe") (Join-Path $stageApp "EasyDesk.exe") -Force
           }
 
           # Copy Windows SYSTEM service & firewall helper
           Copy-Item "packaging\windows\easydesk-host-config.ps1" -Destination $stageApp -Force
 
-          # Download EasyTier Windows x86_64 binaries + wintun.dll
+          # Download EasyTier Windows x86_64 binaries + wintun.dll / Packet.dll
           $etVer = $env:EASYTIER_VERSION
           $etZip = Join-Path $env:TEMP "easytier-win.zip"
           Invoke-WebRequest -Uri "https://github.com/EasyTier/EasyTier/releases/download/$etVer/easytier-windows-x86_64-$etVer.zip" -OutFile $etZip
           $etDir = Join-Path $env:TEMP "easytier-win"
           Expand-Archive -Path $etZip -DestinationPath $etDir -Force
-          Get-ChildItem -Path $etDir -Recurse -Include "easytier-core.exe","easytier-cli.exe","wintun.dll" | ForEach-Object {
+          Get-ChildItem -Path $etDir -Recurse -Include "easytier-core.exe","easytier-cli.exe","wintun.dll","Packet.dll" | ForEach-Object {
             Copy-Item $_.FullName -Destination $stageApp -Force
           }
 
@@ -143,7 +151,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist -Force | Out-Null
-          $ver = "${{ inputs.version || github.ref_name }}".TrimStart("v").Replace("/", "-")
+          $ver = $env:CLEAN_VERSION
           $outExe = Join-Path $PWD "dist\EasyDesk-Setup-$ver-x64.exe"
           $nsiArgs = @(
             "/DAPP_VERSION=$ver",

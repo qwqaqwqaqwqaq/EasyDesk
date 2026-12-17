@@ -214,7 +214,10 @@ void EasyTierManager::launchChildProcess() {
         emit errorOccurred(m_lastError);
     });
 
-    m_coreProcess->start(coreBin, {QStringLiteral("--config-file"), m_configFilePath});
+    m_coreProcess->start(coreBin, {
+        QStringLiteral("--rpc-portal"), QStringLiteral("127.0.0.1:%1").arg(m_rpcPort),
+        QStringLiteral("--config-file"), m_configFilePath
+    });
     if (!m_coreProcess->waitForStarted(3000)) {
         m_lastError = QStringLiteral("启动 easytier-core 失败：%1").arg(m_coreProcess->errorString());
         setState(Error);

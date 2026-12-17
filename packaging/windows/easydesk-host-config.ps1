@@ -113,7 +113,7 @@ latency_first = true
 
     Stop-EasyTierTask
 
-    $actionObj = New-ScheduledTaskAction -Execute $etCore -Argument "--config-file `"$ConfigPath`"" -WorkingDirectory (Split-Path $etCore -Parent)
+    $actionObj = New-ScheduledTaskAction -Execute $etCore -Argument "--rpc-portal 127.0.0.1:$RpcPort --config-file `"$ConfigPath`"" -WorkingDirectory (Split-Path $etCore -Parent)
     $triggerObj = New-ScheduledTaskTrigger -AtStartup
     $principalObj = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
     $settingsObj = New-ScheduledTaskSettingsSet `

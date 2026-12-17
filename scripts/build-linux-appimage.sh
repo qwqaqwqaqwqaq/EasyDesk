@@ -67,10 +67,12 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 
 for tool_pair in \
   "linuxdeploy-x86_64.AppImage|https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage" \
-  "linuxdeploy-plugin-qt-x86_64.AppImage|https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage"; do
+  "linuxdeploy-plugin-qt-x86_64.AppImage|https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage" \
+  "appimagetool-x86_64.AppImage|https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+  "runtime-x86_64|https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"; do
   TOOL_NAME="${tool_pair%%|*}"
   TOOL_URL="${tool_pair##*|}"
-  if [[ ! -x "${TOOLS_DIR}/${TOOL_NAME}" ]]; then
+  if [[ ! -s "${TOOLS_DIR}/${TOOL_NAME}" ]]; then
     curl -fL "${TOOL_URL}" -o "${TOOLS_DIR}/${TOOL_NAME}"
     chmod +x "${TOOLS_DIR}/${TOOL_NAME}"
   fi
@@ -145,17 +147,19 @@ if [[ -n "${BUNDLED_SSL}" && -n "${BUNDLED_CRYPTO}" ]]; then
   ln -sf "${BUNDLED_CRYPTO}" "${DEPLOY_DIR}/usr/lib/libcrypto.so"
 fi
 
-OUTPUT="EasyDesk-${VERSION}-x86_64.AppImage" \
-"${TOOLS_DIR}/linuxdeploy-x86_64.AppImage" \
-  --appdir "${DEPLOY_DIR}" \
-  --custom-apprun "${APP_RUN}" \
-  --exclude-library="libva.so*" \
-  --exclude-library="libva-drm.so*" \
-  --exclude-library="libva-wayland.so*" \
-  --exclude-library="libva-x11.so*" \
-  --output appimage
+# Ensure .DirIcon exists cleanly
+if [[ ! -e "${DEPLOY_DIR}/.DirIcon" && -f "${DEPLOY_DIR}/moonlight.svg" ]]; then
+  ln -sf moonlight.svg "${DEPLOY_DIR}/.DirIcon"
+fi
 
-ls -lh "${DIST_DIR}"/EasyDesk*.AppImage
+ARCH=x86_64 "${TOOLS_DIR}/appimagetool-x86_64.AppImage" \
+  --no-appstream \
+  --runtime-file "${TOOLS_DIR}/runtime-x86_64" \
+  "${DEPLOY_DIR}" \
+  "${DIST_DIR}/EasyDesk-${VERSION}-x86_64.AppImage"
+
+chmod +x "${DIST_DIR}/EasyDesk-${VERSION}-x86_64.AppImage"
+ls -lh "${DIST_DIR}/EasyDesk-${VERSION}-x86_64.AppImage"
 popd >/dev/null
 
 echo "[OK] Linux AppImage build finished successfully!"
