@@ -1,0 +1,178 @@
+name: Build EasyDesk (Windows .exe & Linux AppImage)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version string'
+        required: false
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+env:
+  EASYTIER_VERSION: v2.6.4
+  QT_WIN_VERSION: 6.8.3
+
+jobs:
+  build-linux-appimage:
+    name: Linux x86_64 AppImage + Unit Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout EasyDesk
+        uses: actions/checkout@v4
+
+      - name: Install Qt6 & Moonlight-Qt Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential git curl wget unzip xz-utils pkg-config cmake ninja-build file patchelf desktop-file-utils \
+            qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools qt6-svg-dev qt6-l10n-tools \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
+            qml6-module-qtquick-templates qml6-module-qtqml-workerscript qml6-module-qtquick-dialogs \
+            libegl1-mesa-dev libgl1-mesa-dev libopus-dev libsdl2-dev libsdl2-ttf-dev libssl-dev libexpat1-dev \
+            libavcodec-dev libavformat-dev libswscale-dev libavutil-dev libva-dev libvdpau-dev \
+            libxkbcommon-dev wayland-protocols libwayland-dev libdrm-dev libgbm-dev libplacebo-dev
+
+      - name: Verify Python Credential Derivation Parity
+        run: |
+          python3 scripts/derive_credentials.py --user alice --password secret123
+
+      - name: Build Unit Tests & Linux AppImage
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+          ET_VERSION: ${{ env.EASYTIER_VERSION }}
+        run: |
+          CLEAN_VER="${VERSION#v}"
+          VERSION="${CLEAN_VER//\//-}" bash scripts/build-linux-appimage.sh
+
+      - name: Upload Linux AppImage Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EasyDesk-Linux-AppImage
+          path: dist/EasyDesk-*.AppImage
+          if-no-files-found: error
+
+  build-windows-installer:
+    name: Windows x64 Installer (.exe)
+    runs-on: windows-2025
+    steps:
+      - name: Checkout EasyDesk
+        uses: actions/checkout@v4
+
+      - name: Clone Upstream Moonlight-Qt
+        shell: pwsh
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/moonlight-stream/moonlight-qt.git moonlight-qt
+
+      - name: Apply EasyDesk Source Overlay
+        shell: pwsh
+        run: |
+          python scripts/apply-easydesk-overlay.py --moonlight-dir moonlight-qt --overlay-dir overlay
+
+      - name: Download Moonlight-Qt Prebuilt Windows Dependencies
+        working-directory: moonlight-qt
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File ./setup-deps.ps1
+
+      - name: Install Qt6 (MSVC 2022 x64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_WIN_VERSION }}
+          arch: win64_msvc2022_64
+          cache: true
+          set-env: false
+          add-tools-to-path: false
+
+      - name: Build EasyDesk (Moonlight-Qt Fork) x64
+        working-directory: moonlight-qt
+        shell: cmd
+        env:
+          QT_PATH: ${{ runner.workspace }}\Qt\${{ env.QT_WIN_VERSION }}\msvc2022_64\bin
+          CI_VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          set "PATH=%QT_PATH%;%PATH%"
+          call scripts\build-arch.bat Release x64
+
+      - name: Stage EasyDesk App + EasyTier + Apollo Installer
+        shell: pwsh
+        run: |
+          $stageApp = Join-Path $PWD "packaging\windows\staging\app"
+          New-Item -ItemType Directory -Path $stageApp -Force | Out-Null
+
+          # Copy built Moonlight-Qt deployment directory (Qt6, FFmpeg, SDL2, OpenSSL DLLs)
+          Copy-Item -Path "moonlight-qt\build\deploy-x64-release\*" -Destination $stageApp -Recurse -Force
+          if (Test-Path (Join-Path $stageApp "Moonlight.exe")) {
+            Copy-Item (Join-Path $stageApp "Moonlight.exe") (Join-Path $stageApp "EasyDesk.exe") -Force
+          }
+
+          # Copy Windows SYSTEM service & firewall helper
+          Copy-Item "packaging\windows\easydesk-host-config.ps1" -Destination $stageApp -Force
+
+          # Download EasyTier Windows x86_64 binaries + wintun.dll
+          $etVer = $env:EASYTIER_VERSION
+          $etZip = Join-Path $env:TEMP "easytier-win.zip"
+          Invoke-WebRequest -Uri "https://github.com/EasyTier/EasyTier/releases/download/$etVer/easytier-windows-x86_64-$etVer.zip" -OutFile $etZip
+          $etDir = Join-Path $env:TEMP "easytier-win"
+          Expand-Archive -Path $etZip -DestinationPath $etDir -Force
+          Get-ChildItem -Path $etDir -Recurse -Include "easytier-core.exe","easytier-cli.exe","wintun.dll" | ForEach-Object {
+            Copy-Item $_.FullName -Destination $stageApp -Force
+          }
+
+          # Download latest ClassicOldSong/Apollo Windows installer for optional host service section
+          $apolloPath = Join-Path $PWD "packaging\windows\staging\apollo-setup.exe"
+          try {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ClassicOldSong/Apollo/releases/latest" -Headers @{"User-Agent"="EasyDesk-CI"}
+            $asset = $rel.assets | Where-Object { $_.name -match "Apollo.*windows.*\.exe$|apollo.*setup.*\.exe$|Apollo-.*\.exe$" } | Select-Object -First 1
+            if ($asset) {
+              Write-Host "Downloading Apollo installer: $($asset.name)"
+              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $apolloPath
+              echo "APOLLO_ARGS=/DAPOLLO_INSTALLER=$apolloPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          } catch {
+            Write-Warning "Could not fetch Apollo installer automatically: $_"
+          }
+
+      - name: Build NSIS One-Click Installer (EasyDesk-Setup-x64.exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $ver = "${{ inputs.version || github.ref_name }}".TrimStart("v").Replace("/", "-")
+          $outExe = Join-Path $PWD "dist\EasyDesk-Setup-$ver-x64.exe"
+          $nsiArgs = @(
+            "/DAPP_VERSION=$ver",
+            "/DSTAGE_DIR=staging",
+            "/DOUTPUT_FILE=$outExe"
+          )
+          if ($env:APOLLO_ARGS) {
+            $nsiArgs += $env:APOLLO_ARGS
+          }
+          $nsiArgs += "packaging\windows\easydesk.nsi"
+          & "C:\Program Files (x86)\NSIS\makensis.exe" @nsiArgs
+          Get-Item $outExe
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EasyDesk-Windows-Setup-x64
+          path: dist/EasyDesk-Setup-*-x64.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-linux-appimage, build-windows-installer ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
