@@ -24,6 +24,8 @@ packaging/staging/
 moonlight-qt/
 
 # OS & editor junk
+__pycache__/
+*.pyc
 .DS_Store
 Thumbs.db
 *.user
