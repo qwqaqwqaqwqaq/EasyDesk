@@ -34,6 +34,7 @@ def patch_app_pro(moonlight_dir: Path) -> None:
 
     snippet = """
 # --- EASYDESK_OVERLAY_BEGIN ---
+win32-msvc: QMAKE_CXXFLAGS += /utf-8
 INCLUDEPATH += $$PWD/easydesk
 SOURCES += \\
     easydesk/authderivation.cpp \\
