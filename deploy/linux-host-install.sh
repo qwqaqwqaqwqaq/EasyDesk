@@ -40,7 +40,7 @@ fi
 if [[ "${UNINSTALL}" == "true" ]]; then
   systemctl stop easydesk-easytier 2>/dev/null || true
   systemctl disable easydesk-easytier 2>/dev/null || true
-  rm -f /etc/systemd/system/easydesk-easytier.service /etc/easydesk/easytier.env
+  rm -f /etc/systemd/system/easydesk-easytier.service /etc/easydesk/easytier.env /etc/easydesk/easytier.toml
   systemctl daemon-reload 2>/dev/null || true
   echo "[OK] EasyDesk Linux host EasyTier service removed."
   exit 0
@@ -104,13 +104,29 @@ elif [[ ! -x /usr/local/bin/easytier-core ]]; then
   find "${TMP_DIR}/unpack" -name easytier-cli -exec install -m 0755 {} /usr/local/bin/easytier-cli \;
 fi
 
-# 2. Write protected env file + systemd unit for EasyTier
+# 2. Write protected TOML config + systemd unit for EasyTier
 install -d -m 0700 /etc/easydesk
-cat > /etc/easydesk/easytier.env <<EOF
-ET_NETWORK_NAME=${NET_NAME}
-ET_NETWORK_SECRET=${NET_SECRET}
+cat > /etc/easydesk/easytier.toml <<EOF
+instance_name = "easydesk"
+hostname = "${HOST_NAME}"
+dhcp = true
+listeners = [
+    "tcp://0.0.0.0:11010",
+    "udp://0.0.0.0:11010"
+]
+
+[network_identity]
+network_name = "${NET_NAME}"
+network_secret = "${NET_SECRET}"
+
+[[peer]]
+uri = "${VPS_URL}"
+
+[flags]
+dev_name = "easydesk0"
+latency_first = true
 EOF
-chmod 0600 /etc/easydesk/easytier.env
+chmod 0600 /etc/easydesk/easytier.toml
 
 cat > /etc/systemd/system/easydesk-easytier.service <<EOF
 [Unit]
@@ -120,8 +136,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=/etc/easydesk/easytier.env
-ExecStart=/usr/local/bin/easytier-core --dhcp --dev-name easydesk0 --hostname ${HOST_NAME} --peers ${VPS_URL} --rpc-portal 127.0.0.1:${RPC_PORT}
+ExecStart=/usr/local/bin/easytier-core --rpc-portal 127.0.0.1:${RPC_PORT} --config-file /etc/easydesk/easytier.toml
 Restart=always
 RestartSec=3
 
