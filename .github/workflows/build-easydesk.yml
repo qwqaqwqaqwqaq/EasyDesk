@@ -10,7 +10,7 @@ on:
       version:
         description: 'Release version string'
         required: false
-        default: '1.0.0'
+        default: '1.1.0'
 
 permissions:
   contents: write
@@ -45,10 +45,18 @@ jobs:
 
       - name: Build Unit Tests & Linux AppImage
         env:
-          RAW_VERSION: ${{ inputs.version || github.ref_name }}
+          INPUT_VER: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
           ET_VERSION: ${{ env.EASYTIER_VERSION }}
         run: |
-          CLEAN_VER="${RAW_VERSION#v}"
+          if [ -n "${INPUT_VER}" ]; then
+            CLEAN_VER="${INPUT_VER#v}"
+          elif [[ "${REF_FULL}" == refs/tags/v* ]]; then
+            CLEAN_VER="${REF_NAME#v}"
+          else
+            CLEAN_VER="1.1.0"
+          fi
           VERSION="${CLEAN_VER//\//-}" bash scripts/build-linux-appimage.sh
 
       - name: Upload Linux AppImage Artifact
@@ -98,11 +106,11 @@ jobs:
             if ("${{ github.ref }}" -like "refs/tags/v*") {
               $raw = "${{ github.ref_name }}".TrimStart("v")
             } else {
-              $raw = "1.0.0"
+              $raw = "1.1.0"
             }
           }
           $clean = $raw.TrimStart("v") -replace "[^0-9A-Za-z._-]", "-"
-          if (-not $clean) { $clean = "1.0.0" }
+          if (-not $clean) { $clean = "1.1.0" }
           echo "CLEAN_VERSION=$clean" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build EasyDesk (Moonlight-Qt Fork) x64
@@ -130,14 +138,19 @@ jobs:
           # Copy Windows SYSTEM service & firewall helper
           Copy-Item "packaging\windows\easydesk-host-config.ps1" -Destination $stageApp -Force
 
-          # Download EasyTier Windows x86_64 binaries + wintun.dll / Packet.dll
+          # Download EasyTier Windows x86_64 binaries (renamed to isolated easydesk-et-* to coexist with system EasyTier)
           $etVer = $env:EASYTIER_VERSION
           $etZip = Join-Path $env:TEMP "easytier-win.zip"
           Invoke-WebRequest -Uri "https://github.com/EasyTier/EasyTier/releases/download/$etVer/easytier-windows-x86_64-$etVer.zip" -OutFile $etZip
           $etDir = Join-Path $env:TEMP "easytier-win"
           Expand-Archive -Path $etZip -DestinationPath $etDir -Force
-          Get-ChildItem -Path $etDir -Recurse -Include "easytier-core.exe","easytier-cli.exe","wintun.dll","Packet.dll" | ForEach-Object {
-            Copy-Item $_.FullName -Destination $stageApp -Force
+          Get-ChildItem -Path $etDir -Recurse -File | ForEach-Object {
+            switch ($_.Name) {
+              "easytier-core.exe" { Copy-Item $_.FullName -Destination (Join-Path $stageApp "easydesk-et-core.exe") -Force }
+              "easytier-cli.exe"  { Copy-Item $_.FullName -Destination (Join-Path $stageApp "easydesk-et-cli.exe") -Force }
+              "wintun.dll"        { Copy-Item $_.FullName -Destination (Join-Path $stageApp "wintun.dll") -Force }
+              "Packet.dll"        { Copy-Item $_.FullName -Destination (Join-Path $stageApp "Packet.dll") -Force }
+            }
           }
 
           # Download latest ClassicOldSong/Apollo Windows installer for optional host service section

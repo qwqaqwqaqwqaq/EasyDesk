@@ -19,6 +19,12 @@ namespace EasyDesk {
 class EasyDeskController : public QObject {
     Q_OBJECT
 
+    Q_PROPERTY(QString networkMode READ networkMode NOTIFY modeChanged)
+    Q_PROPERTY(bool isLanMode READ isLanMode NOTIFY modeChanged)
+    Q_PROPERTY(int managedRpcPort READ managedRpcPort NOTIFY modeChanged)
+    Q_PROPERTY(int externalRpcPort READ externalRpcPort NOTIFY modeChanged)
+    Q_PROPERTY(bool externalEasyTierDetected READ externalEasyTierDetected NOTIFY stateChanged)
+
     Q_PROPERTY(QString vpsUrl READ vpsUrl NOTIFY accountChanged)
     Q_PROPERTY(QString username READ username NOTIFY accountChanged)
     Q_PROPERTY(QString savedPassword READ savedPassword NOTIFY accountChanged)
@@ -27,6 +33,7 @@ class EasyDeskController : public QObject {
     Q_PROPERTY(bool latencyFirst READ latencyFirst NOTIFY accountChanged)
 
     Q_PROPERTY(bool loggedIn READ loggedIn NOTIFY stateChanged)
+    Q_PROPERTY(bool hasAccountCredentials READ hasAccountCredentials NOTIFY accountChanged)
     Q_PROPERTY(bool connecting READ connecting NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
@@ -46,6 +53,12 @@ public:
     explicit EasyDeskController(QObject *parent = nullptr);
     ~EasyDeskController() override;
 
+    QString networkMode() const { return m_networkMode; }
+    bool isLanMode() const { return m_networkMode == QLatin1String("lan"); }
+    int managedRpcPort() const { return m_managedRpcPort; }
+    int externalRpcPort() const { return m_externalRpcPort; }
+    bool externalEasyTierDetected() const { return m_etManager.externalEasyTierDetected(); }
+
     QString vpsUrl() const { return m_vpsUrl; }
     QString username() const { return m_username; }
     QString savedPassword() const { return m_savedPassword; }
@@ -54,8 +67,9 @@ public:
     bool latencyFirst() const { return m_latencyFirst; }
 
     bool loggedIn() const { return m_loggedIn; }
-    bool connecting() const { return m_etManager.state() == EasyTierManager::Connecting; }
-    bool connected() const { return m_etManager.state() == EasyTierManager::Connected; }
+    bool hasAccountCredentials() const { return m_creds.valid; }
+    bool connecting() const { return !isLanMode() && m_etManager.state() == EasyTierManager::Connecting; }
+    bool connected() const { return isLanMode() ? m_etManager.externalEasyTierDetected() : (m_etManager.state() == EasyTierManager::Connected); }
     QString statusText() const { return m_statusText; }
     QString localVirtualIp() const { return m_etManager.localVirtualIp(); }
     QString errorMessage() const { return m_errorMessage; }
@@ -70,6 +84,10 @@ public:
     HostConfigManager* hostConfigManager() { return &m_hostConfigManager; }
 
     Q_INVOKABLE void attachComputerManager(ComputerManager *cm);
+    Q_INVOKABLE void setNetworkMode(const QString &mode);
+    Q_INVOKABLE void setExternalRpcPort(int port);
+    Q_INVOKABLE void addManualHost(const QString &address);
+
     Q_INVOKABLE void login(const QString &vpsUrl,
                            const QString &username,
                            const QString &password,
@@ -87,6 +105,7 @@ public:
     Q_INVOKABLE Session* takePendingSession();
 
 signals:
+    void modeChanged();
     void accountChanged();
     void stateChanged();
     void errorChanged();
@@ -109,9 +128,11 @@ private:
     void saveSettings();
     void loadDeviceHistory();
     void saveDeviceHistory();
+    void applyCurrentMode();
+    void updateStatusText();
     void setError(const QString &msg);
     void setActivity(const QString &msg);
-    void syncPairedStateFromComputerManager();
+    void syncFromComputerManager();
     NvComputer* findComputerByIp(const QString &ipv4, int *outIndex = nullptr) const;
     bool computerMatchesIp(NvComputer *pc, const QString &ipv4) const;
     void advancePendingConnect(NvComputer *pc);
@@ -123,6 +144,10 @@ private:
     EasyTierDeviceModel m_deviceModel;
     AutoPairManager m_autoPairManager;
     HostConfigManager m_hostConfigManager;
+
+    QString m_networkMode = QStringLiteral("easytier"); // "easytier" | "lan"
+    int m_managedRpcPort = EasyTierManager::kManagedRpcPort;
+    int m_externalRpcPort = EasyTierManager::kDefaultExternalRpcPort;
 
     QString m_vpsUrl;
     QString m_username;

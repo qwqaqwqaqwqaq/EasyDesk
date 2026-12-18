@@ -12,7 +12,9 @@ ET_VERSION="v2.6.4"
 ET_BIN_DIR=""
 TARGET_USER="${SUDO_USER:-$USER}"
 UNINSTALL="false"
-RPC_PORT="15888"
+SKIP_EASYTIER="false"
+RPC_PORT="15898"
+INSTALL_BIN_DIR="/opt/easydesk/bin"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -22,10 +24,12 @@ while [[ $# -gt 0 ]]; do
     --hostname) HOST_NAME="$2"; shift 2 ;;
     --et-bin-dir) ET_BIN_DIR="$2"; shift 2 ;;
     --desktop-user) TARGET_USER="$2"; shift 2 ;;
+    --rpc-port) RPC_PORT="$2"; shift 2 ;;
+    --skip-easytier) SKIP_EASYTIER="true"; shift ;;
     --version) ET_VERSION="$2"; shift 2 ;;
     --uninstall) UNINSTALL="true"; shift ;;
     -h|--help)
-      echo "Usage: sudo $0 --vps tcp://IP:11010 --user USER --password PASS [--hostname NAME] [--uninstall]"
+      echo "Usage: sudo $0 --vps tcp://IP:11010 --user USER --password PASS [--hostname NAME] [--rpc-port 15898] [--skip-easytier] [--uninstall]"
       exit 0
       ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
@@ -82,37 +86,42 @@ print(f"HOST_PASS={shlex.quote(host_pass)}")
 PY
 )"
 
-# 1. Install EasyTier binaries
-if [[ -n "${ET_BIN_DIR}" && -x "${ET_BIN_DIR}/easytier-core" ]]; then
-  echo "[*] Installing bundled EasyTier from ${ET_BIN_DIR}..."
-  install -m 0755 "${ET_BIN_DIR}/easytier-core" /usr/local/bin/easytier-core
-  [[ -x "${ET_BIN_DIR}/easytier-cli" ]] && install -m 0755 "${ET_BIN_DIR}/easytier-cli" /usr/local/bin/easytier-cli
-elif [[ ! -x /usr/local/bin/easytier-core ]]; then
-  ARCH_RAW="$(uname -m)"
-  case "${ARCH_RAW}" in
-    x86_64|amd64) ET_ARCH="x86_64" ;;
-    aarch64|arm64) ET_ARCH="aarch64" ;;
-    *) echo "[ERROR] Unsupported arch: ${ARCH_RAW}" >&2; exit 1 ;;
-  esac
-  TMP_DIR="$(mktemp -d)"
-  trap 'rm -rf "${TMP_DIR}"' EXIT
-  URL="https://github.com/EasyTier/EasyTier/releases/download/${ET_VERSION}/easytier-linux-${ET_ARCH}-${ET_VERSION}.zip"
-  echo "[*] Downloading EasyTier ${ET_VERSION}..."
-  curl -fL "${URL}" -o "${TMP_DIR}/easytier.zip"
-  unzip -qo "${TMP_DIR}/easytier.zip" -d "${TMP_DIR}/unpack"
-  find "${TMP_DIR}/unpack" -name easytier-core -exec install -m 0755 {} /usr/local/bin/easytier-core \;
-  find "${TMP_DIR}/unpack" -name easytier-cli -exec install -m 0755 {} /usr/local/bin/easytier-cli \;
-fi
+# 1 & 2. Install isolated EasyTier binaries into /opt/easydesk/bin (never overwrites system /usr/local/bin/easytier-core)
+if [[ "${SKIP_EASYTIER}" != "true" ]]; then
+  install -d -m 0755 "${INSTALL_BIN_DIR}"
+  if [[ -n "${ET_BIN_DIR}" && -x "${ET_BIN_DIR}/easydesk-et-core" ]]; then
+    echo "[*] Installing bundled EasyDesk EasyTier from ${ET_BIN_DIR}..."
+    install -m 0755 "${ET_BIN_DIR}/easydesk-et-core" "${INSTALL_BIN_DIR}/easydesk-et-core"
+    [[ -x "${ET_BIN_DIR}/easydesk-et-cli" ]] && install -m 0755 "${ET_BIN_DIR}/easydesk-et-cli" "${INSTALL_BIN_DIR}/easydesk-et-cli"
+  elif [[ -n "${ET_BIN_DIR}" && -x "${ET_BIN_DIR}/easytier-core" ]]; then
+    echo "[*] Installing bundled EasyTier from ${ET_BIN_DIR}..."
+    install -m 0755 "${ET_BIN_DIR}/easytier-core" "${INSTALL_BIN_DIR}/easydesk-et-core"
+    [[ -x "${ET_BIN_DIR}/easytier-cli" ]] && install -m 0755 "${ET_BIN_DIR}/easytier-cli" "${INSTALL_BIN_DIR}/easydesk-et-cli"
+  elif [[ ! -x "${INSTALL_BIN_DIR}/easydesk-et-core" ]]; then
+    ARCH_RAW="$(uname -m)"
+    case "${ARCH_RAW}" in
+      x86_64|amd64) ET_ARCH="x86_64" ;;
+      aarch64|arm64) ET_ARCH="aarch64" ;;
+      *) echo "[ERROR] Unsupported arch: ${ARCH_RAW}" >&2; exit 1 ;;
+    esac
+    TMP_DIR="$(mktemp -d)"
+    trap 'rm -rf "${TMP_DIR}"' EXIT
+    URL="https://github.com/EasyTier/EasyTier/releases/download/${ET_VERSION}/easytier-linux-${ET_ARCH}-${ET_VERSION}.zip"
+    echo "[*] Downloading EasyTier ${ET_VERSION}..."
+    curl -fL "${URL}" -o "${TMP_DIR}/easytier.zip"
+    unzip -qo "${TMP_DIR}/easytier.zip" -d "${TMP_DIR}/unpack"
+    find "${TMP_DIR}/unpack" -name easytier-core -exec install -m 0755 {} "${INSTALL_BIN_DIR}/easydesk-et-core" \;
+    find "${TMP_DIR}/unpack" -name easytier-cli -exec install -m 0755 {} "${INSTALL_BIN_DIR}/easydesk-et-cli" \;
+  fi
 
-# 2. Write protected TOML config + systemd unit for EasyTier
-install -d -m 0700 /etc/easydesk
-cat > /etc/easydesk/easytier.toml <<EOF
+  install -d -m 0700 /etc/easydesk
+  cat > /etc/easydesk/easytier.toml <<EOF
 instance_name = "easydesk"
 hostname = "${HOST_NAME}"
 dhcp = true
 listeners = [
-    "tcp://0.0.0.0:11010",
-    "udp://0.0.0.0:11010"
+    "tcp://0.0.0.0:0",
+    "udp://0.0.0.0:0"
 ]
 
 [network_identity]
@@ -126,17 +135,17 @@ uri = "${VPS_URL}"
 dev_name = "easydesk0"
 latency_first = true
 EOF
-chmod 0600 /etc/easydesk/easytier.toml
+  chmod 0600 /etc/easydesk/easytier.toml
 
-cat > /etc/systemd/system/easydesk-easytier.service <<EOF
+  cat > /etc/systemd/system/easydesk-easytier.service <<EOF
 [Unit]
-Description=EasyDesk P2P Virtual Network (EasyTier)
+Description=EasyDesk Isolated P2P Virtual Network (EasyTier)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/easytier-core --rpc-portal 127.0.0.1:${RPC_PORT} --config-file /etc/easydesk/easytier.toml
+ExecStart=${INSTALL_BIN_DIR}/easydesk-et-core --rpc-portal 127.0.0.1:${RPC_PORT} --config-file /etc/easydesk/easytier.toml
 Restart=always
 RestartSec=3
 
@@ -144,8 +153,11 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable --now easydesk-easytier
+  systemctl daemon-reload
+  systemctl enable --now easydesk-easytier
+else
+  echo "[*] --skip-easytier enabled: preserving existing system EasyTier, configuring Sunshine only."
+fi
 
 # 3. Install & configure Sunshine for the desktop user
 if ! command -v sunshine >/dev/null 2>&1; then

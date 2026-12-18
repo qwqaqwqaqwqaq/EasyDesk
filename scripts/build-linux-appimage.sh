@@ -11,7 +11,7 @@ VENDOR_DIR="${VENDOR_DIR:-${REPO_ROOT}/vendor}"
 TOOLS_DIR="${TOOLS_DIR:-${REPO_ROOT}/tools}"
 BUILD_ROOT="${BUILD_ROOT:-${REPO_ROOT}/build/linux}"
 DIST_DIR="${DIST_DIR:-${REPO_ROOT}/dist}"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-1.1.0}"
 ET_VERSION="${ET_VERSION:-v2.6.4}"
 JOBS="${JOBS:-$(nproc)}"
 
@@ -96,9 +96,9 @@ make -j"${JOBS}" release
 make install
 popd >/dev/null
 
-# Stage EasyTier binaries & Linux host setup helper inside AppDir
-install -m 0755 "${VENDOR_DIR}/easytier-core" "${DEPLOY_DIR}/usr/bin/easytier-core"
-install -m 0755 "${VENDOR_DIR}/easytier-cli" "${DEPLOY_DIR}/usr/bin/easytier-cli"
+# Stage isolated EasyDesk EasyTier binaries & Linux host setup helper inside AppDir
+install -m 0755 "${VENDOR_DIR}/easytier-core" "${DEPLOY_DIR}/usr/bin/easydesk-et-core"
+install -m 0755 "${VENDOR_DIR}/easytier-cli" "${DEPLOY_DIR}/usr/bin/easydesk-et-cli"
 install -d "${DEPLOY_DIR}/usr/share/easydesk"
 install -m 0755 "${REPO_ROOT}/deploy/linux-host-install.sh" "${DEPLOY_DIR}/usr/share/easydesk/linux-host-install.sh"
 

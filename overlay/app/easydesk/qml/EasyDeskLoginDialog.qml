@@ -4,7 +4,7 @@ import QtQuick.Layouts 1.15
 
 Dialog {
     id: loginDialog
-    title: "EasyDesk 账号登录（自建 VPS P2P 组网）"
+    title: EasyDesk.isLanMode ? "内网模式 · 自动免 PIN 配对账号（可选）" : "EasyDesk 账号登录（自建 VPS P2P 组网）"
     modal: true
     standardButtons: Dialog.NoButton
     width: Math.min(480, parent ? parent.width - 40 : 480)
@@ -22,8 +22,8 @@ Dialog {
     }
 
     function submitLogin() {
-        if (vpsField.text.trim().length === 0) {
-            localError.text = "请填写你的自建 VPS 服务器 IP 或地址（如 1.2.3.4:11010）"
+        if (!EasyDesk.isLanMode && vpsField.text.trim().length === 0) {
+            localError.text = "EasyTier 组网模式需要填写你的自建 VPS 服务器 IP 或地址（如 1.2.3.4:11010）"
             return
         }
         if (userField.text.trim().length === 0 || passField.text.length === 0) {
@@ -51,12 +51,20 @@ Dialog {
             wrapMode: Text.WordWrap
             font.pixelSize: 12
             color: "#94A3B8"
-            text: "只需在同一账号下登录，所有 Windows / Linux / 安卓设备将通过自建 VPS 完成 EasyTier P2P 打洞组网，并自动发现与静默配对。"
+            text: EasyDesk.isLanMode
+                  ? "内网 / 复用组网模式不强制登录；但若你在多台电脑填写相同的用户名和密码并同步被控服务，仍可享受免输 PIN 码的一键自动静默配对。"
+                  : "只需在同一账号下登录，所有 Windows / Linux / 安卓设备将通过自建 VPS 完成独立 EasyTier P2P 打洞组网（端口隔离，不与现有 EasyTier 冲突）。"
         }
 
-        Label { text: "VPS 服务器地址（支持 IP、IP:端口 或 tcp://地址:端口）"; font.pixelSize: 12; color: "#CBD5E1" }
+        Label {
+            visible: !EasyDesk.isLanMode
+            text: "VPS 服务器地址（支持 IP、IP:端口 或 tcp://地址:端口）"
+            font.pixelSize: 12
+            color: "#CBD5E1"
+        }
         TextField {
             id: vpsField
+            visible: !EasyDesk.isLanMode
             Layout.fillWidth: true
             placeholderText: "例如：1.2.3.4:11010 或 tcp://vps.example.com:11010"
             selectByMouse: true

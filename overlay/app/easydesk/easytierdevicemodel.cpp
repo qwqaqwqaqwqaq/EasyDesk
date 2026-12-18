@@ -94,54 +94,51 @@ QString EasyTierDeviceModel::formatLastSeen(qint64 epochSecs, bool online) {
 }
 
 void EasyTierDeviceModel::loadHistory(const QJsonArray &historyArray) {
-    m_byIp.clear();
+    m_etByIp.clear();
     for (const QJsonValue &v : historyArray) {
         if (!v.isObject()) continue;
         EasyTierDevice d = EasyTierDevice::fromJson(v.toObject());
         if (d.ipv4.isEmpty()) continue;
-        Entry e;
-        e.dev = d;
-        e.paired = m_pairedIps.contains(d.ipv4);
-        e.pairingBusy = m_pairingBusyIps.contains(d.ipv4);
-        m_byIp.insert(d.ipv4, e);
+        m_etByIp.insert(d.ipv4, d);
     }
     rebuildSortedList();
 }
 
 QJsonArray EasyTierDeviceModel::exportHistory() const {
     QJsonArray arr;
-    for (const Entry &e : m_ordered) {
-        arr.append(e.dev.toJson());
+    for (auto it = m_etByIp.cbegin(); it != m_etByIp.cend(); ++it) {
+        arr.append(it.value().toJson());
     }
     return arr;
 }
 
 void EasyTierDeviceModel::updateOnlinePeers(const QList<EasyTierDevice> &onlinePeers) {
-    // Mark all currently known devices offline before applying live snapshot
-    for (auto it = m_byIp.begin(); it != m_byIp.end(); ++it) {
-        it->dev.online = false;
-        it->dev.isP2p = false;
-        it->dev.routeType = QStringLiteral("Offline");
-        it->dev.latencyMs = -1.0;
+    for (auto it = m_etByIp.begin(); it != m_etByIp.end(); ++it) {
+        it->online = false;
+        it->isP2p = false;
+        it->routeType = QStringLiteral("Offline");
+        it->latencyMs = -1.0;
     }
 
     for (const EasyTierDevice &peer : onlinePeers) {
         if (peer.ipv4.isEmpty()) continue;
-        Entry e;
-        e.dev = peer;
-        e.paired = m_pairedIps.contains(peer.ipv4);
-        e.pairingBusy = m_pairingBusyIps.contains(peer.ipv4);
-        m_byIp.insert(peer.ipv4, e);
+        m_etByIp.insert(peer.ipv4, peer);
     }
 
     rebuildSortedList();
 }
 
+void EasyTierDeviceModel::updateLanDevices(const QList<EasyTierDevice> &lanDevices) {
+    m_lanByIp.clear();
+    for (const EasyTierDevice &d : lanDevices) {
+        if (d.ipv4.isEmpty()) continue;
+        m_lanByIp.insert(d.ipv4, d);
+    }
+    rebuildSortedList();
+}
+
 void EasyTierDeviceModel::setPairedIps(const QSet<QString> &pairedIps) {
     m_pairedIps = pairedIps;
-    for (auto it = m_byIp.begin(); it != m_byIp.end(); ++it) {
-        it->paired = m_pairedIps.contains(it.key());
-    }
     rebuildSortedList();
 }
 
@@ -151,21 +148,21 @@ void EasyTierDeviceModel::setPairingBusy(const QString &ipv4, bool busy) {
     } else {
         m_pairingBusyIps.remove(ipv4);
     }
-    if (m_byIp.contains(ipv4)) {
-        m_byIp[ipv4].pairingBusy = busy;
-        rebuildSortedList();
-    }
+    rebuildSortedList();
 }
 
 void EasyTierDeviceModel::removeDevice(const QString &ipv4) {
-    if (m_byIp.remove(ipv4) > 0) {
+    bool removed = (m_etByIp.remove(ipv4) > 0);
+    removed = (m_lanByIp.remove(ipv4) > 0) || removed;
+    if (removed) {
         rebuildSortedList();
     }
 }
 
 void EasyTierDeviceModel::clearAll() {
     beginResetModel();
-    m_byIp.clear();
+    m_etByIp.clear();
+    m_lanByIp.clear();
     m_ordered.clear();
     endResetModel();
     emit countChanged();
@@ -173,17 +170,46 @@ void EasyTierDeviceModel::clearAll() {
 
 void EasyTierDeviceModel::rebuildSortedList() {
     beginResetModel();
-    m_ordered = m_byIp.values();
+    QHash<QString, Entry> merged;
+
+    // 1. Add EasyTier peers first (they carry richer P2P/Relay & latency metrics)
+    for (auto it = m_etByIp.cbegin(); it != m_etByIp.cend(); ++it) {
+        Entry e;
+        e.dev = it.value();
+        e.paired = m_pairedIps.contains(it.key());
+        e.pairingBusy = m_pairingBusyIps.contains(it.key());
+        merged.insert(it.key(), e);
+    }
+
+    // 2. Add LAN / manual Moonlight hosts without duplicating active EasyTier entries
+    for (auto it = m_lanByIp.cbegin(); it != m_lanByIp.cend(); ++it) {
+        if (merged.contains(it.key())) {
+            // If EasyTier entry was offline but Moonlight says LAN reachable, prefer online status
+            if (!merged[it.key()].dev.online && it.value().online) {
+                merged[it.key()].dev = it.value();
+            }
+            continue;
+        }
+        Entry e;
+        e.dev = it.value();
+        e.paired = m_pairedIps.contains(it.key());
+        e.pairingBusy = m_pairingBusyIps.contains(it.key());
+        merged.insert(it.key(), e);
+    }
+
+    m_ordered = merged.values();
     std::sort(m_ordered.begin(), m_ordered.end(), [](const Entry &a, const Entry &b) {
         // 1. Online devices first
         if (a.dev.online != b.dev.online) {
             return a.dev.online;
         }
-        // 2. P2P before Relay
-        if (a.dev.isP2p != b.dev.isP2p) {
-            return a.dev.isP2p;
+        // 2. Direct (P2P / LAN) before Relay
+        const bool aDirect = a.dev.isP2p || a.dev.routeType == QLatin1String("LAN");
+        const bool bDirect = b.dev.isP2p || b.dev.routeType == QLatin1String("LAN");
+        if (aDirect != bDirect) {
+            return aDirect;
         }
-        // 3. Lower latency first when both online
+        // 3. Lower latency first when both online with measured latency
         if (a.dev.online && a.dev.latencyMs >= 0.0 && b.dev.latencyMs >= 0.0 &&
             a.dev.latencyMs != b.dev.latencyMs) {
             return a.dev.latencyMs < b.dev.latencyMs;

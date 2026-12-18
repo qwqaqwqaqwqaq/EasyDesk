@@ -212,8 +212,8 @@ QString EasyTierPeerParser::generateConfigToml(
     toml += QStringLiteral("dhcp = true\n");
     toml += QStringLiteral("rpc_portal = \"127.0.0.1:%1\"\n").arg(rpcPort);
     toml += QStringLiteral("listeners = [\n");
-    toml += QStringLiteral("    \"tcp://0.0.0.0:11010\",\n");
-    toml += QStringLiteral("    \"udp://0.0.0.0:11010\"\n");
+    toml += QStringLiteral("    \"tcp://0.0.0.0:0\",\n");
+    toml += QStringLiteral("    \"udp://0.0.0.0:0\"\n");
     toml += QStringLiteral("]\n\n");
 
     toml += QStringLiteral("[network_identity]\n");

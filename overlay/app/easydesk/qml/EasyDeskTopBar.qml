@@ -4,7 +4,7 @@ import QtQuick.Layouts 1.15
 
 Rectangle {
     id: root
-    implicitHeight: 56
+    implicitHeight: 60
     color: "#141923"
     border.color: "#252F42"
     border.width: 1
@@ -12,23 +12,26 @@ Rectangle {
     signal openLoginRequested()
     signal openHostConfigRequested()
     signal openMobileDialogRequested()
-    signal openAdvancedSettingsRequested()
+    signal openAddHostRequested()
 
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: 16
         anchors.rightMargin: 16
-        spacing: 12
+        spacing: 10
 
-        // Brand + status dot
+        // Brand + Mode Switcher + Status
         RowLayout {
-            spacing: 8
+            spacing: 10
 
             Rectangle {
                 width: 10
                 height: 10
                 radius: 5
                 color: {
+                    if (EasyDesk.isLanMode) {
+                        return EasyDesk.externalEasyTierDetected ? "#22C55E" : "#38BDF8"
+                    }
                     if (!EasyDesk.loggedIn) return "#64748B"
                     if (EasyDesk.connecting) return "#F59E0B"
                     if (EasyDesk.connected) return "#22C55E"
@@ -43,35 +46,93 @@ Rectangle {
                 color: "#F8FAFC"
             }
 
+            // Instant 2-Mode Switcher Pill
+            Rectangle {
+                radius: 6
+                color: "#0F131B"
+                border.color: "#334155"
+                border.width: 1
+                implicitHeight: 32
+                implicitWidth: modeRow.implicitWidth + 6
+
+                RowLayout {
+                    id: modeRow
+                    anchors.centerIn: parent
+                    spacing: 2
+
+                    Rectangle {
+                        radius: 4
+                        implicitHeight: 26
+                        implicitWidth: etModeLbl.implicitWidth + 16
+                        color: !EasyDesk.isLanMode ? "#2563EB" : "transparent"
+
+                        Label {
+                            id: etModeLbl
+                            anchors.centerIn: parent
+                            text: "EasyTier 组网"
+                            font.pixelSize: 12
+                            font.bold: !EasyDesk.isLanMode
+                            color: !EasyDesk.isLanMode ? "#FFFFFF" : "#94A3B8"
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: EasyDesk.setNetworkMode("easytier")
+                        }
+                    }
+
+                    Rectangle {
+                        radius: 4
+                        implicitHeight: 26
+                        implicitWidth: lanModeLbl.implicitWidth + 16
+                        color: EasyDesk.isLanMode ? "#0284C7" : "transparent"
+
+                        Label {
+                            id: lanModeLbl
+                            anchors.centerIn: parent
+                            text: "内网 / 复用组网"
+                            font.pixelSize: 12
+                            font.bold: EasyDesk.isLanMode
+                            color: EasyDesk.isLanMode ? "#FFFFFF" : "#94A3B8"
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: EasyDesk.setNetworkMode("lan")
+                        }
+                    }
+                }
+            }
+
+            // Live status pill
             Rectangle {
                 radius: 4
                 color: "#1E293B"
                 border.color: "#334155"
                 border.width: 1
-                implicitHeight: 24
-                implicitWidth: statusLbl.implicitWidth + 16
+                implicitHeight: 26
+                implicitWidth: Math.min(statusLbl.implicitWidth + 16, 280)
 
                 Label {
                     id: statusLbl
                     anchors.centerIn: parent
+                    width: parent.width - 12
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
                     font.pixelSize: 12
-                    color: EasyDesk.connected ? "#86EFAC" : "#CBD5E1"
+                    color: EasyDesk.isLanMode
+                           ? (EasyDesk.externalEasyTierDetected ? "#86EFAC" : "#7DD3FC")
+                           : (EasyDesk.connected ? "#86EFAC" : "#CBD5E1")
                     text: {
+                        if (EasyDesk.isLanMode) return EasyDesk.statusText
                         if (!EasyDesk.loggedIn) return "未登录账号"
                         if (EasyDesk.connected && EasyDesk.localVirtualIp.length > 0)
-                            return EasyDesk.username + "  |  本机 " + EasyDesk.localVirtualIp
+                            return EasyDesk.username + "  |  " + EasyDesk.localVirtualIp
                         return EasyDesk.statusText
                     }
                 }
-            }
-
-            Label {
-                visible: EasyDesk.loggedIn && EasyDesk.vpsUrl.length > 0
-                text: "VPS: " + EasyDesk.vpsUrl
-                font.pixelSize: 12
-                color: "#94A3B8"
-                elide: Text.ElideRight
-                Layout.maximumWidth: 240
             }
         }
 
@@ -79,14 +140,23 @@ Rectangle {
 
         // Action buttons
         Button {
-            text: EasyDesk.loggedIn ? "切换账号" : "账号登录"
-            highlighted: !EasyDesk.loggedIn
+            visible: EasyDesk.isLanMode
+            text: "+ 添加主机 IP"
+            highlighted: true
+            onClicked: root.openAddHostRequested()
+        }
+
+        Button {
+            text: EasyDesk.isLanMode
+                  ? (EasyDesk.hasAccountCredentials ? "配对账号" : "设置自动配对账号")
+                  : (EasyDesk.loggedIn ? "切换账号" : "账号登录")
+            highlighted: !EasyDesk.isLanMode && !EasyDesk.loggedIn
             onClicked: root.openLoginRequested()
         }
 
         Button {
-            text: "刷新设备"
-            enabled: EasyDesk.loggedIn
+            text: "刷新"
+            enabled: EasyDesk.isLanMode || EasyDesk.loggedIn
             onClicked: EasyDesk.refreshDevices()
         }
 
@@ -96,13 +166,14 @@ Rectangle {
         }
 
         Button {
+            visible: !EasyDesk.isLanMode
             text: "安卓 Moonlight V+"
             enabled: EasyDesk.loggedIn
             onClicked: root.openMobileDialogRequested()
         }
 
         Button {
-            visible: EasyDesk.loggedIn
+            visible: !EasyDesk.isLanMode && EasyDesk.loggedIn
             text: "退出"
             onClicked: EasyDesk.logout()
         }

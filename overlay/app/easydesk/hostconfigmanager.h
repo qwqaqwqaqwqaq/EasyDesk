@@ -34,7 +34,9 @@ public:
                                           const QString &password,
                                           const QString &networkName,
                                           const QString &networkSecret,
-                                          const QString &hostname);
+                                          const QString &hostname,
+                                          bool installEasyTier = true,
+                                          int managedRpcPort = 15898);
 
 signals:
     void hostStateChanged();

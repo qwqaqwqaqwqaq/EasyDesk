@@ -20,8 +20,9 @@ Dialog {
 
     onOpened: {
         feedbackMsg = ""
+        extRpcField.text = String(EasyDesk.externalRpcPort)
         loadClientPrefs()
-        if (EasyDesk.loggedIn) {
+        if (EasyDesk.hasAccountCredentials) {
             EasyDesk.hostConfigManager.fetchConfig()
         }
     }
@@ -116,7 +117,8 @@ Dialog {
             id: tabBar
             Layout.fillWidth: true
             TabButton { text: "主控串流配置" }
-            TabButton { text: "本机被控服务 (Apollo/Sunshine)" }
+            TabButton { text: "本机被控服务" }
+            TabButton { text: "网络模式与共存" }
         }
 
         StackLayout {
@@ -239,14 +241,14 @@ Dialog {
                             RowLayout {
                                 spacing: 8
                                 Button {
-                                    text: "一键配置 / 同步开机被控服务"
+                                    text: EasyDesk.isLanMode ? "仅同步 Apollo/Sunshine（不装 EasyTier）" : "一键配置 / 同步开机被控服务"
                                     highlighted: true
-                                    enabled: EasyDesk.loggedIn && !EasyDesk.hostConfigManager.busy
+                                    enabled: EasyDesk.hasAccountCredentials && !EasyDesk.hostConfigManager.busy
                                     onClicked: EasyDesk.installOrSyncHostService()
                                 }
                                 Button {
                                     text: "重新检测"
-                                    enabled: EasyDesk.loggedIn && !EasyDesk.hostConfigManager.busy
+                                    enabled: EasyDesk.hasAccountCredentials && !EasyDesk.hostConfigManager.busy
                                     onClicked: EasyDesk.hostConfigManager.fetchConfig()
                                 }
                             }
@@ -312,6 +314,113 @@ Dialog {
                                     "headless_mode": headlessCheck.checked ? "enabled" : "disabled"
                                 })
                             }
+                        }
+                    }
+                }
+            }
+
+            // Tab 2: Network Mode & EasyTier Coexistence Settings
+            ScrollView {
+                clip: true
+                ColumnLayout {
+                    width: cfgDialog.availableWidth - 16
+                    spacing: 14
+
+                    Label {
+                        text: "选择运行模式（支持随时无缝切换，无需重启）"
+                        font.bold: true
+                        color: "#F8FAFC"
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Button {
+                            Layout.fillWidth: true
+                            text: "EasyTier 独立组网模式"
+                            highlighted: !EasyDesk.isLanMode
+                            onClicked: {
+                                EasyDesk.setNetworkMode("easytier")
+                                cfgDialog.feedbackOk = true
+                                cfgDialog.feedbackMsg = "已切换到 EasyTier 独立组网模式（RPC 端口 " + EasyDesk.managedRpcPort + "，不与系统已有 EasyTier 冲突）"
+                            }
+                        }
+
+                        Button {
+                            Layout.fillWidth: true
+                            text: "内网 / 复用已有组网模式"
+                            highlighted: EasyDesk.isLanMode
+                            onClicked: {
+                                EasyDesk.setNetworkMode("lan")
+                                cfgDialog.feedbackOk = true
+                                cfgDialog.feedbackMsg = "已切换到内网 / 复用组网模式（已停止内置 EasyTier，只读复用已有 EasyTier 与局域网）"
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        radius: 6
+                        color: "#1E293B"
+                        border.color: "#334155"
+                        implicitHeight: infoCol.implicitHeight + 20
+
+                        ColumnLayout {
+                            id: infoCol
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 6
+
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 12
+                                color: "#CBD5E1"
+                                text: "• EasyTier 独立组网模式：使用隔离 RPC 端口 " + EasyDesk.managedRpcPort + " 与系统动态分配监听端口，进程独立命名（easydesk-et-core），不会覆盖或误杀电脑原有的 EasyTier。\n" +
+                                      "• 内网 / 复用已有组网模式：完全不启动内置 EasyTier，直接发现局域网主机并只读读取电脑现有 EasyTier（默认端口 15888）的在线节点列表。"
+                            }
+                        }
+                    }
+
+                    Label {
+                        text: "内网模式下只读复用外部 EasyTier 的 RPC 端口"
+                        font.pixelSize: 13
+                        color: "#E2E8F0"
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        TextField {
+                            id: extRpcField
+                            Layout.preferredWidth: 160
+                            placeholderText: "默认 15888"
+                            validator: IntValidator { bottom: 1; top: 65535 }
+                            selectByMouse: true
+                        }
+
+                        Button {
+                            text: "应用端口"
+                            highlighted: true
+                            onClicked: {
+                                var p = parseInt(extRpcField.text)
+                                if (p > 0 && p <= 65535) {
+                                    EasyDesk.setExternalRpcPort(p)
+                                    cfgDialog.feedbackOk = true
+                                    cfgDialog.feedbackMsg = "外部 EasyTier 复用端口已更新为 127.0.0.1:" + p
+                                }
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            font.pixelSize: 12
+                            color: EasyDesk.externalEasyTierDetected ? "#86EFAC" : "#94A3B8"
+                            text: EasyDesk.externalEasyTierDetected
+                                  ? ("已检测到外部 EasyTier (" + EasyDesk.localVirtualIp + ")")
+                                  : "当前未检测到该端口运行的外部 EasyTier"
                         }
                     }
                 }

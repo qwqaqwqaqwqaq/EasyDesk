@@ -129,7 +129,9 @@ void HostConfigManager::runHostInstallHelper(const QString &vpsUrl,
                                              const QString &password,
                                              const QString &networkName,
                                              const QString &networkSecret,
-                                             const QString &hostname) {
+                                             const QString &hostname,
+                                             bool installEasyTier,
+                                             int managedRpcPort) {
     setBusy(true);
     const QString appDir = QCoreApplication::applicationDirPath();
 
@@ -141,23 +143,40 @@ void HostConfigManager::runHostInstallHelper(const QString &vpsUrl,
         return;
     }
 
-    // Run both install-easytier and configure-host via an elevated PowerShell prompt
     auto escapePs = [](QString s) {
         return s.replace(QLatin1Char('\''), QStringLiteral("''"));
     };
-    const QString innerCmd = QStringLiteral(
-        "& '%1' -Action install-easytier -VpsUrl '%2' -NetworkName '%3' -NetworkSecret '%4' -Hostname '%5' -BinDir '%6'; "
-        "& '%1' -Action configure-host -HostUser '%7' -HostPass '%8' -Hostname '%5'"
-    ).arg(
-        escapePs(scriptPath),
-        escapePs(vpsUrl),
-        escapePs(networkName),
-        escapePs(networkSecret),
-        escapePs(hostname),
-        escapePs(appDir),
-        escapePs(m_apiUser),
-        escapePs(m_apiPass)
-    );
+
+    QString innerCmd;
+    if (installEasyTier) {
+        innerCmd += QStringLiteral(
+            "& '%1' -Action install-easytier -VpsUrl '%2' -NetworkName '%3' -NetworkSecret '%4' -Hostname '%5' -BinDir '%6' -RpcPort %7; "
+        ).arg(
+            escapePs(scriptPath),
+            escapePs(vpsUrl),
+            escapePs(networkName),
+            escapePs(networkSecret),
+            escapePs(hostname),
+            escapePs(appDir),
+            QString::number(managedRpcPort)
+        );
+    }
+    if (!m_apiPass.isEmpty()) {
+        innerCmd += QStringLiteral(
+            "& '%1' -Action configure-host -HostUser '%2' -HostPass '%3' -Hostname '%4'"
+        ).arg(
+            escapePs(scriptPath),
+            escapePs(m_apiUser),
+            escapePs(m_apiPass),
+            escapePs(hostname)
+        );
+    }
+
+    if (innerCmd.trimmed().isEmpty()) {
+        setBusy(false);
+        emit hostHelperFinished(false, QStringLiteral("当前模式无需安装 EasyTier 且未设置被控 API 凭据"));
+        return;
+    }
 
     const QString launcher = QStringLiteral(
         "Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-Command', \"%1\")"
@@ -165,12 +184,14 @@ void HostConfigManager::runHostInstallHelper(const QString &vpsUrl,
 
     QProcess *proc = new QProcess(this);
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this, proc](int exitCode, QProcess::ExitStatus status) {
+            this, [this, proc, installEasyTier](int exitCode, QProcess::ExitStatus status) {
         const QString err = QString::fromLocal8Bit(proc->readAllStandardError()).trimmed();
         proc->deleteLater();
         setBusy(false);
         if (status == QProcess::NormalExit && exitCode == 0) {
-            emit hostHelperFinished(true, QStringLiteral("本机 EasyTier 与 Apollo 被控服务配置完成"));
+            emit hostHelperFinished(true, installEasyTier
+                                              ? QStringLiteral("本机 EasyTier（独立端口）与 Apollo 被控服务配置完成")
+                                              : QStringLiteral("本机 Apollo 被控服务已同步（未改动系统现有 EasyTier）"));
             fetchConfig();
         } else {
             emit hostHelperFinished(false, err.isEmpty() ? QStringLiteral("管理员授权取消或执行失败") : err);
@@ -200,22 +221,28 @@ void HostConfigManager::runHostInstallHelper(const QString &vpsUrl,
 
     QStringList args;
     args << QStringLiteral("bash") << scriptPath
-         << QStringLiteral("--vps") << vpsUrl
+         << QStringLiteral("--vps") << (vpsUrl.isEmpty() ? QStringLiteral("tcp://127.0.0.1:11010") : vpsUrl)
          << QStringLiteral("--user") << username
          << QStringLiteral("--password") << password
          << QStringLiteral("--hostname") << hostname
          << QStringLiteral("--et-bin-dir") << appDir
+         << QStringLiteral("--rpc-port") << QString::number(managedRpcPort)
          << QStringLiteral("--desktop-user") << qEnvironmentVariable("USER");
+    if (!installEasyTier) {
+        args << QStringLiteral("--skip-easytier");
+    }
 
     QProcess *proc = new QProcess(this);
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this, proc](int exitCode, QProcess::ExitStatus status) {
+            this, [this, proc, installEasyTier](int exitCode, QProcess::ExitStatus status) {
         const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
         const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
         proc->deleteLater();
         setBusy(false);
         if (status == QProcess::NormalExit && exitCode == 0) {
-            emit hostHelperFinished(true, QStringLiteral("本机 Linux systemd 被控服务配置成功"));
+            emit hostHelperFinished(true, installEasyTier
+                                              ? QStringLiteral("本机 Linux systemd 被控服务配置成功（独立端口隔离）")
+                                              : QStringLiteral("本机 Sunshine 被控服务已同步（未改动现有 EasyTier）"));
             fetchConfig();
         } else {
             emit hostHelperFinished(false, err.isEmpty() ? out.right(200) : err.right(200));
@@ -231,6 +258,8 @@ void HostConfigManager::runHostInstallHelper(const QString &vpsUrl,
     Q_UNUSED(networkName);
     Q_UNUSED(networkSecret);
     Q_UNUSED(hostname);
+    Q_UNUSED(installEasyTier);
+    Q_UNUSED(managedRpcPort);
     setBusy(false);
     emit hostHelperFinished(false, QStringLiteral("当前操作系统暂不支持自动安装被控服务"));
 #endif

@@ -3,6 +3,7 @@
 #include "settings/streamingpreferences.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QHostInfo>
 #include <QJsonDocument>
@@ -38,22 +39,33 @@ QString deobfuscateSecret(const QString &encoded) {
 
 int pickDesktopAppIndex(const QVector<NvApp> &apps) {
     if (apps.isEmpty()) return -1;
-    // Priority 1: Apollo Virtual Display / Desktop exact match
     for (int i = 0; i < apps.size(); ++i) {
         const QString lower = apps.at(i).name.trimmed().toLower();
         if (lower == QLatin1String("virtual display") || lower == QLatin1String("desktop")) {
             return i;
         }
     }
-    // Priority 2: Contains desktop / 桌面
     for (int i = 0; i < apps.size(); ++i) {
         const QString lower = apps.at(i).name.trimmed().toLower();
         if (lower.contains(QLatin1String("desktop")) || apps.at(i).name.contains(QStringLiteral("桌面"))) {
             return i;
         }
     }
-    // Priority 3: First available app
     return 0;
+}
+
+QString primaryAddressOfComputer(NvComputer *pc) {
+    if (!pc) return QString();
+    QReadLocker lock(&pc->lock);
+    if (!pc->activeAddress.address().isEmpty()) return pc->activeAddress.address();
+    if (!pc->manualAddress.address().isEmpty()) return pc->manualAddress.address();
+    if (!pc->localAddress.address().isEmpty()) return pc->localAddress.address();
+    if (!pc->remoteAddress.address().isEmpty()) return pc->remoteAddress.address();
+    const QVector<NvAddress> addrs = pc->uniqueAddresses();
+    for (const NvAddress &a : addrs) {
+        if (!a.address().isEmpty()) return a.address();
+    }
+    return QString();
 }
 
 } // namespace
@@ -72,7 +84,15 @@ EasyDeskController::EasyDeskController(QObject *parent)
     connect(&m_etManager, &EasyTierManager::stateChanged,
             this, &EasyDeskController::handleEasyTierStateChanged);
     connect(&m_etManager, &EasyTierManager::localVirtualIpChanged,
-            this, [this](const QString &) { emit stateChanged(); });
+            this, [this](const QString &) {
+        updateStatusText();
+        emit stateChanged();
+    });
+    connect(&m_etManager, &EasyTierManager::externalDetectedChanged,
+            this, [this](bool) {
+        updateStatusText();
+        emit stateChanged();
+    });
     connect(&m_etManager, &EasyTierManager::peersUpdated,
             this, &EasyDeskController::handleEasyTierPeersUpdated);
     connect(&m_etManager, &EasyTierManager::errorOccurred,
@@ -107,22 +127,31 @@ void EasyDeskController::attachComputerManager(ComputerManager *cm) {
     connect(m_computerManager, &ComputerManager::pairingCompleted,
             this, &EasyDeskController::handlePairingCompleted);
 
-    syncPairedStateFromComputerManager();
-
-    // Auto-login if credentials were saved
-    if (!m_loggedIn && m_rememberPassword && !m_vpsUrl.isEmpty() &&
-        !m_username.isEmpty() && !m_savedPassword.isEmpty()) {
-        QTimer::singleShot(350, this, [this]() {
-            if (!m_loggedIn) {
-                login(m_vpsUrl, m_username, m_savedPassword, m_machineName, m_rememberPassword, m_latencyFirst);
-            }
-        });
+    // Restore derived credentials if saved (useful for auto-PIN in both modes)
+    if (!m_username.isEmpty() && !m_savedPassword.isEmpty()) {
+        m_activePassword = m_savedPassword;
+        m_creds = AuthDerivation::derive(m_username, m_savedPassword);
+        if (m_creds.valid) {
+            m_autoPairManager.setApiCredentials(m_creds.hostApiUser, m_creds.hostApiPass);
+            m_hostConfigManager.setApiCredentials(m_creds.hostApiUser, m_creds.hostApiPass);
+        }
     }
+
+    QTimer::singleShot(250, this, [this]() {
+        applyCurrentMode();
+    });
 }
 
 void EasyDeskController::loadSavedSettings() {
     QSettings s;
     s.beginGroup(QLatin1String(kSettingsGroup));
+    const QString mode = s.value(QStringLiteral("networkMode"), QStringLiteral("easytier")).toString();
+    m_networkMode = (mode == QLatin1String("lan")) ? QStringLiteral("lan") : QStringLiteral("easytier");
+    m_externalRpcPort = s.value(QStringLiteral("externalRpcPort"), EasyTierManager::kDefaultExternalRpcPort).toInt();
+    if (m_externalRpcPort <= 0 || m_externalRpcPort > 65535) {
+        m_externalRpcPort = EasyTierManager::kDefaultExternalRpcPort;
+    }
+
     m_vpsUrl = s.value(QStringLiteral("vpsUrl")).toString();
     m_username = s.value(QStringLiteral("username")).toString();
     m_rememberPassword = s.value(QStringLiteral("rememberPassword"), true).toBool();
@@ -135,12 +164,17 @@ void EasyDeskController::loadSavedSettings() {
         m_savedPassword = deobfuscateSecret(s.value(QStringLiteral("passwordEnc")).toString());
     }
     s.endGroup();
+
+    updateStatusText();
+    emit modeChanged();
     emit accountChanged();
 }
 
 void EasyDeskController::saveSettings() {
     QSettings s;
     s.beginGroup(QLatin1String(kSettingsGroup));
+    s.setValue(QStringLiteral("networkMode"), m_networkMode);
+    s.setValue(QStringLiteral("externalRpcPort"), m_externalRpcPort);
     s.setValue(QStringLiteral("vpsUrl"), m_vpsUrl);
     s.setValue(QStringLiteral("username"), m_username);
     s.setValue(QStringLiteral("machineName"), m_machineName);
@@ -148,17 +182,21 @@ void EasyDeskController::saveSettings() {
     s.setValue(QStringLiteral("latencyFirst"), m_latencyFirst);
     if (m_rememberPassword && !m_activePassword.isEmpty()) {
         s.setValue(QStringLiteral("passwordEnc"), obfuscateSecret(m_activePassword));
-    } else {
+    } else if (!m_rememberPassword) {
         s.remove(QStringLiteral("passwordEnc"));
     }
     s.endGroup();
 }
 
 void EasyDeskController::loadDeviceHistory() {
-    if (!m_creds.valid) return;
+    const QString key = isLanMode()
+                            ? QStringLiteral("history_lan_reuse")
+                            : (m_creds.valid ? (QStringLiteral("history_") + m_creds.networkName) : QString());
+    if (key.isEmpty()) return;
+
     QSettings s;
     s.beginGroup(QLatin1String(kSettingsGroup));
-    const QByteArray raw = s.value(QStringLiteral("history_") + m_creds.networkName).toByteArray();
+    const QByteArray raw = s.value(key).toByteArray();
     s.endGroup();
     if (!raw.isEmpty()) {
         const QJsonDocument doc = QJsonDocument::fromJson(raw);
@@ -169,12 +207,125 @@ void EasyDeskController::loadDeviceHistory() {
 }
 
 void EasyDeskController::saveDeviceHistory() {
-    if (!m_creds.valid) return;
+    const QString key = isLanMode()
+                            ? QStringLiteral("history_lan_reuse")
+                            : (m_creds.valid ? (QStringLiteral("history_") + m_creds.networkName) : QString());
+    if (key.isEmpty()) return;
+
     QSettings s;
     s.beginGroup(QLatin1String(kSettingsGroup));
-    s.setValue(QStringLiteral("history_") + m_creds.networkName,
-               QJsonDocument(m_deviceModel.exportHistory()).toJson(QJsonDocument::Compact));
+    s.setValue(key, QJsonDocument(m_deviceModel.exportHistory()).toJson(QJsonDocument::Compact));
     s.endGroup();
+}
+
+void EasyDeskController::setNetworkMode(const QString &mode) {
+    const QString normalized = (mode.trimmed().toLower() == QLatin1String("lan"))
+                                   ? QStringLiteral("lan")
+                                   : QStringLiteral("easytier");
+    if (m_networkMode == normalized) {
+        return;
+    }
+
+    m_networkMode = normalized;
+    saveSettings();
+    emit modeChanged();
+    applyCurrentMode();
+}
+
+void EasyDeskController::setExternalRpcPort(int port) {
+    if (port <= 0 || port > 65535) {
+        setError(QStringLiteral("外部 EasyTier RPC 端口无效（需为 1–65535）"));
+        return;
+    }
+    m_externalRpcPort = port;
+    saveSettings();
+    emit modeChanged();
+    if (isLanMode()) {
+        m_etManager.startExternalProbe(m_externalRpcPort);
+    }
+}
+
+void EasyDeskController::applyCurrentMode() {
+    clearError();
+    clearPendingConnect();
+    setActivity(QString());
+    m_addedHostIps.clear();
+    m_deviceModel.clearAll();
+
+    if (isLanMode()) {
+        // LAN / Reuse-Existing-EasyTier mode:
+        // Never start our own easytier-core; silently probe existing EasyTier RPC + show Moonlight LAN hosts.
+        m_loggedIn = false;
+        m_etManager.startExternalProbe(m_externalRpcPort);
+        loadDeviceHistory();
+        syncFromComputerManager();
+        if (m_creds.valid) {
+            m_hostConfigManager.fetchConfig();
+        }
+        updateStatusText();
+        emit stateChanged();
+        return;
+    }
+
+    // Managed EasyTier mode
+    m_etManager.stop();
+    if (m_rememberPassword && !m_vpsUrl.isEmpty() && !m_username.isEmpty() && !m_savedPassword.isEmpty()) {
+        login(m_vpsUrl, m_username, m_savedPassword, m_machineName, m_rememberPassword, m_latencyFirst);
+    } else {
+        m_loggedIn = false;
+        updateStatusText();
+        emit stateChanged();
+    }
+}
+
+void EasyDeskController::updateStatusText() {
+    if (isLanMode()) {
+        if (m_etManager.externalEasyTierDetected()) {
+            const QString ip = m_etManager.localVirtualIp();
+            m_statusText = ip.isEmpty()
+                               ? QStringLiteral("复用本机 EasyTier（端口 %1）").arg(m_externalRpcPort)
+                               : QStringLiteral("复用本机 EasyTier · %1").arg(ip);
+        } else {
+            m_statusText = QStringLiteral("内网直连模式（mDNS + 手动 IP）");
+        }
+        return;
+    }
+
+    switch (m_etManager.state()) {
+    case EasyTierManager::Disconnected:
+        m_statusText = m_loggedIn ? QStringLiteral("组网已断开") : QStringLiteral("未登录");
+        break;
+    case EasyTierManager::Connecting:
+        m_statusText = QStringLiteral("正在连接 VPS 节点...");
+        break;
+    case EasyTierManager::Connected:
+        m_statusText = m_etManager.attachedToSystemService()
+                           ? QStringLiteral("已通过独立服务接入 P2P 虚拟网")
+                           : QStringLiteral("已接入独立 P2P 虚拟网");
+        break;
+    case EasyTierManager::Error:
+        m_statusText = QStringLiteral("组网异常");
+        break;
+    }
+}
+
+void EasyDeskController::addManualHost(const QString &address) {
+    clearError();
+    const QString clean = address.trimmed();
+    if (clean.isEmpty()) return;
+    if (!m_computerManager) {
+        setError(QStringLiteral("Moonlight 主机管理器尚未初始化"));
+        return;
+    }
+    m_addedHostIps.insert(clean);
+    m_computerManager->addNewHostManually(clean);
+    setActivity(QStringLiteral("正在探测主机 %1 ...").arg(clean));
+    QTimer::singleShot(2500, this, [this]() {
+        if (m_pendingConnectIp.isEmpty()) {
+            setActivity(QString());
+        }
+        syncFromComputerManager();
+    });
 }
 
 void EasyDeskController::setError(const QString &msg) {
@@ -206,12 +357,18 @@ void EasyDeskController::login(const QString &vpsUrl,
 
     const QString normVps = AuthDerivation::normalizeVpsUrl(vpsUrl);
     const DerivedCredentials derived = AuthDerivation::derive(username, password);
-    if (normVps.isEmpty() || !derived.valid) {
-        setError(QStringLiteral("请填写有效的 VPS 地址、用户名和密码"));
+    if (!derived.valid) {
+        setError(QStringLiteral("请输入有效的用户名和密码"));
+        return;
+    }
+    if (!isLanMode() && normVps.isEmpty()) {
+        setError(QStringLiteral("EasyTier 组网模式需要填写 VPS 服务器地址"));
         return;
     }
 
-    m_vpsUrl = normVps;
+    if (!normVps.isEmpty()) {
+        m_vpsUrl = normVps;
+    }
     m_username = username.trimmed();
     m_activePassword = password;
     m_savedPassword = rememberPassword ? password : QString();
@@ -219,23 +376,32 @@ void EasyDeskController::login(const QString &vpsUrl,
     m_rememberPassword = rememberPassword;
     m_latencyFirst = latencyFirst;
     m_creds = derived;
-    m_loggedIn = true;
-    m_addedHostIps.clear();
 
     saveSettings();
 
     m_autoPairManager.setApiCredentials(m_creds.hostApiUser, m_creds.hostApiPass);
     m_hostConfigManager.setApiCredentials(m_creds.hostApiUser, m_creds.hostApiPass);
 
+    if (isLanMode()) {
+        // In LAN / Reuse mode, credentials only enable silent auto-PIN & local host config API
+        m_loggedIn = false;
+        emit accountChanged();
+        emit stateChanged();
+        m_hostConfigManager.fetchConfig();
+        return;
+    }
+
+    m_loggedIn = true;
+    m_addedHostIps.clear();
     m_deviceModel.clearAll();
     loadDeviceHistory();
-    syncPairedStateFromComputerManager();
+    syncFromComputerManager();
 
-    m_statusText = QStringLiteral("正在连接 VPS 并接入 P2P 虚拟网...");
+    updateStatusText();
     emit accountChanged();
     emit stateChanged();
 
-    m_etManager.start(m_vpsUrl, m_creds.networkName, m_creds.networkSecret, m_machineName, 15888, m_latencyFirst);
+    m_etManager.start(m_vpsUrl, m_creds.networkName, m_creds.networkSecret, m_machineName, m_managedRpcPort, m_latencyFirst);
     m_hostConfigManager.fetchConfig();
 }
 
@@ -244,54 +410,46 @@ void EasyDeskController::logout() {
     clearError();
     setActivity(QString());
 
-    m_etManager.stop();
+    if (!isLanMode()) {
+        m_etManager.stop();
+        m_deviceModel.clearAll();
+    }
     m_loggedIn = false;
     m_activePassword.clear();
     m_savedPassword.clear();
     m_creds = DerivedCredentials{};
     m_addedHostIps.clear();
-    m_deviceModel.clearAll();
-    m_statusText = QStringLiteral("未登录");
 
     QSettings s;
     s.beginGroup(QLatin1String(kSettingsGroup));
     s.remove(QStringLiteral("passwordEnc"));
     s.endGroup();
 
+    updateStatusText();
     emit accountChanged();
     emit stateChanged();
 }
 
 void EasyDeskController::refreshDevices() {
-    if (!m_loggedIn) return;
-    m_etManager.pollPeersNow();
-    syncPairedStateFromComputerManager();
+    if (isLanMode() || m_loggedIn) {
+        m_etManager.pollPeersNow();
+    }
+    syncFromComputerManager();
 }
 
 void EasyDeskController::handleEasyTierStateChanged(EasyTierManager::ConnectionState state) {
-    switch (state) {
-    case EasyTierManager::Disconnected:
-        m_statusText = m_loggedIn ? QStringLiteral("组网已断开") : QStringLiteral("未登录");
-        break;
-    case EasyTierManager::Connecting:
-        m_statusText = QStringLiteral("正在连接 VPS 节点...");
-        break;
-    case EasyTierManager::Connected:
-        m_statusText = m_etManager.attachedToSystemService()
-                           ? QStringLiteral("已通过系统服务接入 P2P 虚拟网")
-                           : QStringLiteral("已接入 P2P 虚拟网");
+    if (state == EasyTierManager::Connected) {
         clearError();
-        break;
-    case EasyTierManager::Error:
-        m_statusText = QStringLiteral("组网异常");
-        break;
     }
+    updateStatusText();
     emit stateChanged();
 }
 
 void EasyDeskController::handleEasyTierPeersUpdated(const QList<EasyTierDevice> &peers) {
     m_deviceModel.updateOnlinePeers(peers);
-    saveDeviceHistory();
+    if (!peers.isEmpty()) {
+        saveDeviceHistory();
+    }
 
     if (m_computerManager) {
         for (const EasyTierDevice &dev : peers) {
@@ -301,7 +459,7 @@ void EasyDeskController::handleEasyTierPeersUpdated(const QList<EasyTierDevice> 
                 m_computerManager->addNewHostManually(dev.ipv4);
             }
         }
-        syncPairedStateFromComputerManager();
+        syncFromComputerManager();
     }
 }
 
@@ -331,22 +489,46 @@ NvComputer* EasyDeskController::findComputerByIp(const QString &ipv4, int *outIn
     return nullptr;
 }
 
-void EasyDeskController::syncPairedStateFromComputerManager() {
+void EasyDeskController::syncFromComputerManager() {
     if (!m_computerManager) return;
+
     QSet<QString> pairedIps;
+    QList<EasyTierDevice> lanDevices;
+    const qint64 nowEpoch = QDateTime::currentSecsSinceEpoch();
     const QVector<NvComputer*> list = m_computerManager->getComputers();
+
     for (NvComputer *pc : list) {
+        QString addr = primaryAddressOfComputer(pc);
         QReadLocker lock(&pc->lock);
         if (pc->pairState == NvComputer::PS_PAIRED) {
-            for (const NvAddress &addr : pc->uniqueAddresses()) {
-                if (!addr.address().isEmpty()) {
-                    pairedIps.insert(addr.address());
+            for (const NvAddress &a : pc->uniqueAddresses()) {
+                if (!a.address().isEmpty()) {
+                    pairedIps.insert(a.address());
                 }
             }
             if (!pc->activeAddress.address().isEmpty()) {
                 pairedIps.insert(pc->activeAddress.address());
             }
         }
+
+        if (isLanMode() && !addr.isEmpty()) {
+            EasyTierDevice d;
+            d.hostname = pc->name.isEmpty() ? addr : pc->name;
+            d.ipv4 = addr;
+            d.online = (pc->state == NvComputer::CS_ONLINE);
+            d.isP2p = d.online;
+            d.routeType = d.online ? QStringLiteral("LAN") : QStringLiteral("Offline");
+            d.latencyMs = -1.0;
+            d.tunnelProto = QStringLiteral("LAN");
+            d.lastSeenEpoch = d.online ? nowEpoch : 0;
+            lanDevices.append(d);
+        }
+    }
+
+    if (isLanMode()) {
+        m_deviceModel.updateLanDevices(lanDevices);
+    } else {
+        m_deviceModel.updateLanDevices({});
     }
     m_deviceModel.setPairedIps(pairedIps);
 }
@@ -402,14 +584,24 @@ void EasyDeskController::advancePendingConnect(NvComputer *pc) {
         if (!m_pendingPairingTriggered) {
             m_pendingPairingTriggered = true;
             m_pendingActivePin = m_computerManager->generatePinString();
-            setActivity(QStringLiteral("首次连接 %1：正在自动静默配对（免输 PIN）...").arg(m_pendingConnectIp));
             m_computerManager->pairHost(pc, m_pendingActivePin);
-            m_autoPairManager.submitPin(m_pendingConnectIp, m_pendingActivePin, m_machineName);
+
+            if (m_creds.valid) {
+                setActivity(QStringLiteral("首次连接 %1：正在自动静默配对（免输 PIN）...").arg(m_pendingConnectIp));
+                m_autoPairManager.submitPin(m_pendingConnectIp, m_pendingActivePin, m_machineName);
+            } else {
+                // Pure LAN mode without EasyDesk password: show PIN immediately
+                setActivity(QString());
+                emit manualPinFallbackRequired(
+                    m_pendingConnectIp,
+                    m_pendingActivePin,
+                    QStringLiteral("当前为内网免登录模式（可在「账号登录」填写统一密码以开启自动免 PIN 配对）")
+                );
+            }
         }
         return;
     }
 
-    // Host is ONLINE and PAIRED!
     if (!m_pendingOpenAppListOnly && appCount == 0) {
         setActivity(QStringLiteral("配对成功，正在获取 %1 的桌面应用列表...").arg(m_pendingConnectIp));
         return;
@@ -468,14 +660,14 @@ Session* EasyDeskController::takePendingSession() {
 }
 
 void EasyDeskController::handleComputerStateChanged(NvComputer *computer) {
-    syncPairedStateFromComputerManager();
+    syncFromComputerManager();
     if (!m_pendingConnectIp.isEmpty() && computerMatchesIp(computer, m_pendingConnectIp)) {
         advancePendingConnect(computer);
     }
 }
 
 void EasyDeskController::handlePairingCompleted(NvComputer *computer, QString error) {
-    syncPairedStateFromComputerManager();
+    syncFromComputerManager();
     if (m_pendingConnectIp.isEmpty() || !computerMatchesIp(computer, m_pendingConnectIp)) {
         return;
     }
@@ -488,7 +680,6 @@ void EasyDeskController::handlePairingCompleted(NvComputer *computer, QString er
         return;
     }
 
-    // Pairing succeeded — wait briefly for appList or launch immediately
     advancePendingConnect(computer);
 }
 
@@ -502,7 +693,6 @@ void EasyDeskController::handleAutoPinSubmitted(const QString &hostIp, bool succ
         if (success) {
             setActivity(QStringLiteral("自动 PIN 授权成功，正在建立加密串流连接..."));
         } else {
-            // Gracefully fall back to manual PIN dialog if remote host uses custom Sunshine credentials
             const QString pin = m_pendingActivePin;
             setActivity(QString());
             emit manualPinFallbackRequired(hostIp, pin, message);
@@ -514,7 +704,6 @@ void EasyDeskController::handlePendingTimeout() {
     if (m_pendingConnectIp.isEmpty()) return;
     const QString ip = m_pendingConnectIp;
 
-    // If host is already paired but appList still empty, open AppView as fallback
     int pcIndex = -1;
     NvComputer *pc = findComputerByIp(ip, &pcIndex);
     if (pc && pcIndex >= 0) {
@@ -551,21 +740,29 @@ void EasyDeskController::approveMobilePin(const QString &hostIp, const QString &
 }
 
 void EasyDeskController::installOrSyncHostService() {
-    if (!m_loggedIn || !m_creds.valid) {
-        setError(QStringLiteral("请先登录账号，再同步本机被控服务"));
+    if (!m_creds.valid) {
+        setError(QStringLiteral("请先设置账号密码，再同步本机被控服务"));
         return;
     }
+    const bool installEt = !isLanMode();
     m_hostConfigManager.runHostInstallHelper(
         m_vpsUrl,
         m_username,
         m_activePassword,
         m_creds.networkName,
         m_creds.networkSecret,
-        m_machineName
+        m_machineName,
+        installEt,
+        m_managedRpcPort
     );
 }
 
 void EasyDeskController::removeOfflineDevice(const QString &ipv4) {
+    if (m_computerManager && isLanMode()) {
+        if (NvComputer *pc = findComputerByIp(ipv4)) {
+            m_computerManager->deleteHost(pc);
+        }
+    }
     m_deviceModel.removeDevice(ipv4);
     saveDeviceHistory();
 }

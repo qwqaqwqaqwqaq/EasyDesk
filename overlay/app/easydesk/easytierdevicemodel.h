@@ -44,8 +44,11 @@ public:
     void loadHistory(const QJsonArray &historyArray);
     QJsonArray exportHistory() const;
 
-    // Merges live online EasyTier peers with cached offline devices and sorts cleanly.
+    // Merges live online EasyTier peers (managed or read-only reused) with cached offline devices.
     void updateOnlinePeers(const QList<EasyTierDevice> &onlinePeers);
+
+    // Replaces LAN / manually-added Moonlight hosts (used in LAN/Reuse mode, deduplicated against EasyTier IPs).
+    void updateLanDevices(const QList<EasyTierDevice> &lanDevices);
 
     void setPairedIps(const QSet<QString> &pairedIps);
     void setPairingBusy(const QString &ipv4, bool busy);
@@ -65,7 +68,8 @@ private:
     static QString formatLastSeen(qint64 epochSecs, bool online);
     void rebuildSortedList();
 
-    QHash<QString, Entry> m_byIp;
+    QHash<QString, EasyTierDevice> m_etByIp;
+    QHash<QString, EasyTierDevice> m_lanByIp;
     QList<Entry> m_ordered;
     QSet<QString> m_pairedIps;
     QSet<QString> m_pairingBusyIps;

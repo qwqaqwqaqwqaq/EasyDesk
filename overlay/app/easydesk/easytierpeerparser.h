@@ -27,12 +27,14 @@ public:
     static QString escapeToml(const QString &value);
 
     // Generates a clean EasyTier TOML config file (keeping network_secret out of CLI argv).
+    // Uses dynamic port 0 listeners and isolated RPC port 15898 so EasyDesk never conflicts
+    // with any pre-existing EasyTier instance on the same machine.
     static QString generateConfigToml(
         const QString &hostname,
         const QString &networkName,
         const QString &networkSecret,
         const QString &vpsPeerUrl,
-        int rpcPort = 15888,
+        int rpcPort = 15898,
         const QString &devName = QStringLiteral("easydesk0"),
         bool latencyFirst = true
     );

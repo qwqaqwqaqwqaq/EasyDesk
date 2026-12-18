@@ -16,7 +16,7 @@ param(
     [string]$BinDir = $PSScriptRoot,
     [string]$HostUser = "easydesk",
     [string]$HostPass = "",
-    [int]$RpcPort = 15888
+    [int]$RpcPort = 15898
 )
 
 $ErrorActionPreference = "Stop"
@@ -55,7 +55,8 @@ function Stop-EasyTierTask {
     if ($existing) {
         Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     }
-    Get-Process -Name "easytier-core" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # Only stop EasyDesk's isolated easydesk-et-core process; never touch pre-existing easytier-core!
+    Get-Process -Name "easydesk-et-core" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 function Install-EasyTierService {
@@ -64,12 +65,15 @@ function Install-EasyTierService {
         throw "NetworkName and NetworkSecret are required."
     }
 
-    $etCore = Join-Path $BinDir "easytier-core.exe"
+    $etCore = Join-Path $BinDir "easydesk-et-core.exe"
     if (-not (Test-Path $etCore)) {
-        $etCore = Join-Path (Split-Path $BinDir -Parent) "easytier-core.exe"
+        $etCore = Join-Path $BinDir "easytier-core.exe"
     }
     if (-not (Test-Path $etCore)) {
-        throw "easytier-core.exe not found near $BinDir"
+        $etCore = Join-Path (Split-Path $BinDir -Parent) "easydesk-et-core.exe"
+    }
+    if (-not (Test-Path $etCore)) {
+        throw "easydesk-et-core.exe / easytier-core.exe not found near $BinDir"
     }
 
     if (-not (Test-Path $DataDir)) {
@@ -91,8 +95,8 @@ hostname = "$(Escape-Toml $Hostname)"
 dhcp = true
 rpc_portal = "127.0.0.1:$RpcPort"
 listeners = [
-    "tcp://0.0.0.0:11010",
-    "udp://0.0.0.0:11010"
+    "tcp://0.0.0.0:0",
+    "udp://0.0.0.0:0"
 ]
 
 [network_identity]

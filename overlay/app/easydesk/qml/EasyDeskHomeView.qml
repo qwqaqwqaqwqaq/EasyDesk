@@ -10,8 +10,6 @@ Item {
     focus: true
 
     StackView.onActivated: {
-        // Hide Moonlight's default toolbar on EasyDeskHomeView (Qt.callLater ensures
-        // this wins even if a popped StreamSegue runs its onDeactivating afterwards).
         Qt.callLater(function() {
             if (typeof toolBar !== "undefined" && toolBar) {
                 toolBar.visible = false
@@ -27,7 +25,7 @@ Item {
 
     Component.onCompleted: {
         EasyDesk.attachComputerManager(ComputerManager)
-        if (!EasyDesk.loggedIn && !EasyDesk.connecting && EasyDesk.vpsUrl.length === 0) {
+        if (!EasyDesk.isLanMode && !EasyDesk.loggedIn && !EasyDesk.connecting && EasyDesk.vpsUrl.length === 0) {
             loginDialog.open()
         }
     }
@@ -78,6 +76,7 @@ Item {
         onOpenLoginRequested: loginDialog.open()
         onOpenHostConfigRequested: hostConfigDialog.open()
         onOpenMobileDialogRequested: mobileDialog.open()
+        onOpenAddHostRequested: addHostDialog.open()
         onSwitchToClassicPcViewRequested: {
             stackView.push("qrc:/gui/PcView.qml")
         }
@@ -102,8 +101,49 @@ Item {
     }
 
     Dialog {
+        id: addHostDialog
+        title: "添加内网 / 现有虚拟网主机 IP"
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        width: Math.min(440, parent.width - 40)
+        anchors.centerIn: parent
+
+        onOpened: {
+            addHostField.text = ""
+            addHostField.forceActiveFocus()
+        }
+
+        onAccepted: {
+            if (addHostField.text.trim().length > 0) {
+                EasyDesk.addManualHost(addHostField.text.trim())
+            }
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: 12
+                color: "#94A3B8"
+                text: "支持直接输入局域网 IP（如 192.168.1.100）或电脑已有 EasyTier / ZeroTier / Tailscale 分配的虚拟 IP（如 10.126.126.2）。"
+            }
+
+            TextField {
+                id: addHostField
+                Layout.fillWidth: true
+                placeholderText: "例如：192.168.1.100 或 10.126.126.2"
+                selectByMouse: true
+                onAccepted: addHostDialog.accept()
+            }
+        }
+    }
+
+    Dialog {
         id: manualPinDialog
-        title: "手动输入 PIN 码（兼容普通 Sunshine 主机）"
+        title: "请输入 4 位配对 PIN 码"
         modal: true
         standardButtons: Dialog.Ok
         width: Math.min(440, parent.width - 40)
@@ -121,7 +161,7 @@ Item {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: "#FCD34D"
-                text: "自动配对未能完成：" + manualPinDialog.reason
+                text: manualPinDialog.reason
             }
 
             Label {

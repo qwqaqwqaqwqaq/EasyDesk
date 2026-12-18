@@ -123,7 +123,7 @@ private slots:
             QStringLiteral("ed-123456"),
             QStringLiteral("secret\\abc"),
             QStringLiteral("tcp://1.2.3.4:11010"),
-            15888,
+            15898,
             QStringLiteral("easydesk0"),
             true
         );
@@ -133,7 +133,9 @@ private slots:
         QVERIFY(toml.contains(QStringLiteral("network_secret = \"secret\\\\abc\"")));
         QVERIFY(toml.contains(QStringLiteral("uri = \"tcp://1.2.3.4:11010\"")));
         QVERIFY(toml.contains(QStringLiteral("dhcp = true")));
-        QVERIFY(toml.contains(QStringLiteral("rpc_portal = \"127.0.0.1:15888\"")));
+        QVERIFY(toml.contains(QStringLiteral("rpc_portal = \"127.0.0.1:15898\"")));
+        QVERIFY(toml.contains(QStringLiteral("tcp://0.0.0.0:0")));
+        QVERIFY(toml.contains(QStringLiteral("udp://0.0.0.0:0")));
     }
 
     void testDeviceModelMergeAndSorting() {
@@ -174,8 +176,31 @@ private slots:
         QCOMPARE(model.data(model.index(1), EasyTierDeviceModel::HostnameRole).toString(), QStringLiteral("office-relay"));
         QCOMPARE(model.data(model.index(2), EasyTierDeviceModel::HostnameRole).toString(), QStringLiteral("lab-box"));
 
+        // LAN merge deduplicates existing IP (10.126.126.2) and adds unique LAN host (192.168.1.50)
+        EasyTierDevice dupLan;
+        dupLan.hostname = QStringLiteral("dup-should-skip");
+        dupLan.ipv4 = QStringLiteral("10.126.126.2");
+        dupLan.online = true;
+        dupLan.isP2p = true;
+        dupLan.routeType = QStringLiteral("LAN");
+
+        EasyTierDevice uniqueLan;
+        uniqueLan.hostname = QStringLiteral("lan-workstation");
+        uniqueLan.ipv4 = QStringLiteral("192.168.1.50");
+        uniqueLan.online = true;
+        uniqueLan.isP2p = true;
+        uniqueLan.routeType = QStringLiteral("LAN");
+
+        model.updateLanDevices({dupLan, uniqueLan});
+        QCOMPARE(model.rowCount(), 4);
+        QCOMPARE(model.onlineCount(), 3);
+        // Online P2P & LAN stay ahead of Relay & Offline
+        QCOMPARE(model.data(model.index(0), EasyTierDeviceModel::HostnameRole).toString(), QStringLiteral("home-fast"));
+        QCOMPARE(model.data(model.index(1), EasyTierDeviceModel::HostnameRole).toString(), QStringLiteral("lan-workstation"));
+        QCOMPARE(model.data(model.index(2), EasyTierDeviceModel::HostnameRole).toString(), QStringLiteral("office-relay"));
+
         model.removeDevice(QStringLiteral("10.126.126.9"));
-        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.rowCount(), 3);
     }
 };
 

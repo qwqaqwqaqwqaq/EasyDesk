@@ -44,9 +44,9 @@ Section "EasyDesk 客户端 + EasyTier P2P 组网 (必选)" SecCore
   SectionIn RO
   SetOutPath "$INSTDIR"
 
-  ; Stop running processes before overwriting files
+  ; Stop only EasyDesk's own processes before overwriting files (never touch system easytier-core.exe)
   nsExec::ExecToLog 'taskkill /F /IM EasyDesk.exe /T'
-  nsExec::ExecToLog 'taskkill /F /IM easytier-core.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM easydesk-et-core.exe /T'
 
   ; Copy staged EasyDesk Qt6 app, DLLs, plugins, EasyTier binaries, and PowerShell helper
   File /r "${STAGE_DIR}\app\*.*"

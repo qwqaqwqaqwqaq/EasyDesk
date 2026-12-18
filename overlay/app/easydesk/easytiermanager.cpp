@@ -20,37 +20,59 @@ EasyTierManager::~EasyTierManager() {
 }
 
 QString EasyTierManager::findBinary(const QString &baseName) {
-#ifdef Q_OS_WIN
-    const QString exeName = baseName.endsWith(QLatin1String(".exe"), Qt::CaseInsensitive)
-                                ? baseName
-                                : (baseName + QStringLiteral(".exe"));
-#else
-    const QString exeName = baseName;
-#endif
+    QStringList candidateNames;
+    if (baseName == QLatin1String("easytier-core")) {
+        candidateNames << QStringLiteral("easydesk-et-core") << QStringLiteral("easytier-core");
+    } else if (baseName == QLatin1String("easytier-cli")) {
+        candidateNames << QStringLiteral("easydesk-et-cli") << QStringLiteral("easytier-cli");
+    } else {
+        candidateNames << baseName;
+    }
 
     const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList searchDirs = {
         appDir,
         QDir(appDir).filePath(QStringLiteral("easytier")),
         QDir(appDir).filePath(QStringLiteral("../bin")),
+        QStringLiteral("/opt/easydesk/bin"),
         QStringLiteral("/usr/local/bin"),
         QStringLiteral("/usr/bin")
     };
 
-    for (const QString &dir : searchDirs) {
-        const QString full = QDir(dir).filePath(exeName);
-        if (QFileInfo::exists(full) && QFileInfo(full).isExecutable()) {
-            return QFileInfo(full).canonicalFilePath();
+    for (const QString &rawName : candidateNames) {
+#ifdef Q_OS_WIN
+        const QString exeName = rawName.endsWith(QLatin1String(".exe"), Qt::CaseInsensitive)
+                                    ? rawName
+                                    : (rawName + QStringLiteral(".exe"));
+#else
+        const QString exeName = rawName;
+#endif
+        for (const QString &dir : searchDirs) {
+            const QString full = QDir(dir).filePath(exeName);
+            if (QFileInfo::exists(full) && QFileInfo(full).isExecutable()) {
+                return QFileInfo(full).canonicalFilePath();
+            }
+        }
+        const QString inPath = QStandardPaths::findExecutable(exeName);
+        if (!inPath.isEmpty()) {
+            return inPath;
         }
     }
 
-    return QStandardPaths::findExecutable(exeName);
+    return QString();
 }
 
 void EasyTierManager::setState(ConnectionState st) {
     if (m_state != st) {
         m_state = st;
         emit stateChanged(m_state);
+    }
+}
+
+void EasyTierManager::setExternalDetected(bool detected) {
+    if (m_externalDetected != detected) {
+        m_externalDetected = detected;
+        emit externalDetectedChanged(m_externalDetected);
     }
 }
 
@@ -62,6 +84,7 @@ void EasyTierManager::start(const QString &vpsPeerUrl,
                             bool latencyFirst) {
     stop();
 
+    m_externalProbeOnly = false;
     m_vpsPeerUrl = vpsPeerUrl.trimmed();
     m_networkName = networkName.trimmed();
     m_networkSecret = networkSecret.trimmed();
@@ -82,10 +105,33 @@ void EasyTierManager::start(const QString &vpsPeerUrl,
     probeExistingServiceThenStart();
 }
 
+void EasyTierManager::startExternalProbe(int externalRpcPort) {
+    stop();
+
+    m_externalProbeOnly = true;
+    m_rpcPort = (externalRpcPort > 0 && externalRpcPort <= 65535) ? externalRpcPort : kDefaultExternalRpcPort;
+    m_lastError.clear();
+    m_consecutivePollFailures = 0;
+    setExternalDetected(false);
+
+    // Stay in Disconnected/Connected cleanly without spawning any process
+    setState(Disconnected);
+
+    const QString cliBin = findBinary(QStringLiteral("easytier-cli"));
+    if (cliBin.isEmpty()) {
+        return;
+    }
+
+    m_pollTimer.start();
+    pollPeersNow();
+}
+
 void EasyTierManager::stop() {
     m_pollTimer.stop();
     m_attachedToService = false;
+    m_externalProbeOnly = false;
     m_pollInFlight = false;
+    setExternalDetected(false);
 
     if (m_coreProcess) {
         disconnect(m_coreProcess, nullptr, this, nullptr);
@@ -117,19 +163,18 @@ void EasyTierManager::probeExistingServiceThenStart() {
         return;
     }
 
-    // Check if an OS-level EasyTier service is already serving our RPC portal
+    // Check if EasyDesk's own isolated EasyTier service is already serving m_rpcPort
     QProcess *probe = new QProcess(this);
     connect(probe, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, probe](int exitCode, QProcess::ExitStatus exitStatus) {
         const QByteArray out = probe->readAllStandardOutput();
         probe->deleteLater();
 
-        if (m_state == Disconnected) {
+        if (m_state == Disconnected || m_externalProbeOnly) {
             return;
         }
 
         if (exitStatus == QProcess::NormalExit && exitCode == 0) {
-            // Check whether the already-running service belongs to the same derived network
             if (out.contains(m_networkName.toUtf8())) {
                 m_attachedToService = true;
                 setState(Connected);
@@ -139,7 +184,6 @@ void EasyTierManager::probeExistingServiceThenStart() {
             }
         }
 
-        // No matching system service running on this RPC portal — launch managed child process
         launchChildProcess();
     });
 
@@ -194,19 +238,19 @@ void EasyTierManager::launchChildProcess() {
         if (chunk.contains(QLatin1String("Operation not permitted"), Qt::CaseInsensitive) ||
             chunk.contains(QLatin1String("Access is denied"), Qt::CaseInsensitive) ||
             chunk.contains(QLatin1String("Permission denied"), Qt::CaseInsensitive)) {
-            m_lastError = QStringLiteral("创建虚拟网卡权限不足：请点击设置中的「一键配置本机后台服务」或以管理员身份运行");
+            m_lastError = QStringLiteral("创建虚拟网卡权限不足：请点击「配置中心 → 一键配置开机被控服务」或切换为「内网 / 复用组网」模式");
             emit errorOccurred(m_lastError);
         }
     });
 
     connect(m_coreProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this](int exitCode, QProcess::ExitStatus exitStatus) {
-        if (m_state == Disconnected) {
+        if (m_state == Disconnected || m_externalProbeOnly) {
             return;
         }
         m_pollTimer.stop();
         if (m_lastError.isEmpty()) {
-            m_lastError = QStringLiteral("EasyTier 进程已退出（code=%1, status=%2），如需虚拟网卡权限请安装本机后台服务")
+            m_lastError = QStringLiteral("EasyTier 进程已退出（code=%1, status=%2），如需虚拟网卡权限请安装本机后台服务或切换内网模式")
                               .arg(exitCode)
                               .arg(static_cast<int>(exitStatus));
         }
@@ -230,7 +274,10 @@ void EasyTierManager::launchChildProcess() {
 }
 
 void EasyTierManager::pollPeersNow() {
-    if (m_pollInFlight || m_state == Disconnected) {
+    if (m_pollInFlight) {
+        return;
+    }
+    if (!m_externalProbeOnly && m_state == Disconnected) {
         return;
     }
 
@@ -261,11 +308,22 @@ void EasyTierManager::handlePeerCliFinished(int exitCode,
                                             QProcess::ExitStatus exitStatus,
                                             const QByteArray &stdoutData,
                                             const QByteArray &stderrData) {
-    if (m_state == Disconnected) {
+    if (!m_externalProbeOnly && m_state == Disconnected) {
         return;
     }
 
     if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+        if (m_externalProbeOnly) {
+            // In LAN/Reuse mode, absence of an external EasyTier instance is completely normal (pure LAN mode).
+            setExternalDetected(false);
+            if (!m_localVirtualIp.isEmpty()) {
+                m_localVirtualIp.clear();
+                emit localVirtualIpChanged(m_localVirtualIp);
+            }
+            emit peersUpdated({});
+            return;
+        }
+
         ++m_consecutivePollFailures;
         if (m_consecutivePollFailures >= 5 && m_state == Connecting) {
             const QString errTxt = QString::fromUtf8(stderrData).trimmed();
@@ -289,7 +347,9 @@ void EasyTierManager::handlePeerCliFinished(int exitCode,
         emit localVirtualIpChanged(m_localVirtualIp);
     }
 
-    if (m_state != Connected && !snap.localIpv4.isEmpty()) {
+    if (m_externalProbeOnly) {
+        setExternalDetected(true);
+    } else if (m_state != Connected && !snap.localIpv4.isEmpty()) {
         setState(Connected);
     }
 
