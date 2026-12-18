@@ -145,11 +145,12 @@ jobs:
           $etDir = Join-Path $env:TEMP "easytier-win"
           Expand-Archive -Path $etZip -DestinationPath $etDir -Force
           Get-ChildItem -Path $etDir -Recurse -File | ForEach-Object {
+            $srcFile = $_.FullName
             switch ($_.Name) {
-              "easytier-core.exe" { Copy-Item $_.FullName -Destination (Join-Path $stageApp "easydesk-et-core.exe") -Force }
-              "easytier-cli.exe"  { Copy-Item $_.FullName -Destination (Join-Path $stageApp "easydesk-et-cli.exe") -Force }
-              "wintun.dll"        { Copy-Item $_.FullName -Destination (Join-Path $stageApp "wintun.dll") -Force }
-              "Packet.dll"        { Copy-Item $_.FullName -Destination (Join-Path $stageApp "Packet.dll") -Force }
+              "easytier-core.exe" { Copy-Item $srcFile -Destination (Join-Path $stageApp "easydesk-et-core.exe") -Force }
+              "easytier-cli.exe"  { Copy-Item $srcFile -Destination (Join-Path $stageApp "easydesk-et-cli.exe") -Force }
+              "wintun.dll"        { Copy-Item $srcFile -Destination (Join-Path $stageApp "wintun.dll") -Force }
+              "Packet.dll"        { Copy-Item $srcFile -Destination (Join-Path $stageApp "Packet.dll") -Force }
             }
           }
 
